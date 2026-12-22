@@ -1,6 +1,7 @@
 import { NEUTRAL_FACTION_ID, UNIT_DEFS } from '../mapData';
 import { BuildingType, UnitType } from '../types';
 import {
+  canRecruitOfficerPerceived,
   canRecruitPerceived,
   canStartBuildPerceived,
   canStartResearchPerceived,
@@ -8,6 +9,7 @@ import {
   getHostileUnitsInProvince,
   getOwnProvinces,
   isHostilePerceived,
+  pickBestMissileStrike,
 } from './aiCore';
 import { BotStrategy } from './types';
 
@@ -57,8 +59,6 @@ export const standardStrategy: BotStrategy = {
 
   pickRecruit(perception, rng) {
     const ownProvs = getOwnProvinces(perception);
-    const unitCap = Math.min(18, 4 + ownProvs.length * 2);
-    if (perception.ownUnits.length >= unitCap) return null;
 
     const candidates = ownProvs.filter((p) => (p.productionQueueLen ?? 0) < 2);
     if (candidates.length === 0) return null;
@@ -125,5 +125,26 @@ export const standardStrategy: BotStrategy = {
     }
 
     return moves;
+  },
+
+  pickMissile(perception) {
+    return pickBestMissileStrike(perception, false, 320);
+  },
+
+  pickOfficer(perception) {
+    const hub = getOwnProvinces(perception).sort((a, b) => b.vpValue - a.vpValue)[0];
+    if (!hub || perception.resources.funds < 460) return null;
+    const pref =
+      perception.doctrine === 'naval'
+        ? ['silent_current', 'skywarden', 'logistics_arc']
+        : perception.doctrine === 'fortified'
+          ? ['iron_bastion', 'logistics_arc', 'long_bow']
+          : ['thunderhead', 'iron_bastion', 'logistics_arc'];
+    for (const officerId of pref) {
+      if (canRecruitOfficerPerceived(perception, officerId)) {
+        return { officerId, provinceId: hub.id };
+      }
+    }
+    return null;
   },
 };

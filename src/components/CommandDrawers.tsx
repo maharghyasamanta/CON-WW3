@@ -14,7 +14,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { computeVisibleProvinces } from '../game/ai';
+import { BOT_STRATEGY_LIST, computeVisibleProvinces } from '../game/ai';
 import {
   INTEL_CORPUS,
   NEUTRAL_FACTION_ID,
@@ -32,7 +32,7 @@ import {
 } from '../game/officers';
 import { formatDuration, getGlobalRankings, getVictoryPoints } from '../game/rules';
 import { startGenieWorld, GenieWorldHandle } from '../game/genieClient';
-import { DiplomaticStatus, FactionId, GameState } from '../game/types';
+import { BotStrategyId, DiplomaticStatus, FactionId, GameState } from '../game/types';
 import { ActiveDrawer } from './HudOverlay';
 
 interface CommandDrawersProps {
@@ -45,6 +45,8 @@ interface CommandDrawersProps {
   onRecruitOfficer: (officerId: string, provinceId: string) => void;
   onAssignOfficer: (officerId: string, provinceId: string) => void;
   onFocusProvince: (provinceId: string) => void;
+  onSpectateFaction?: (factionId: FactionId) => void;
+  onChangeBotAssignment?: (factionId: FactionId, botId: BotStrategyId) => void;
 }
 
 type IntelTab = 'tactical' | 'strategy' | 'search' | 'research' | 'recon';
@@ -59,6 +61,8 @@ export function CommandDrawers({
   onRecruitOfficer,
   onAssignOfficer,
   onFocusProvince,
+  onSpectateFaction,
+  onChangeBotAssignment,
 }: CommandDrawersProps) {
   const [intelTab, setIntelTab] = useState<IntelTab>('tactical');
   const [officerTargetProv, setOfficerTargetProv] = useState<string>('');
@@ -389,13 +393,62 @@ export function CommandDrawers({
                                 className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
                                 style={{ backgroundColor: fDef.color }}
                               />
-                              <span className="font-semibold text-white truncate max-w-[118px]">
-                                {fDef.shortName}
-                              </span>
-                              {gameState.gameMode === 'spectator' && row.botId ? (
-                                <span className="font-mono-nums text-[9px] uppercase text-sky-300">
-                                  {row.botId}
+                              {gameState.gameMode === 'spectator' && onSpectateFaction ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onSpectateFaction(row.factionId)}
+                                  title={`Spectate ${fDef.name}`}
+                                  className={`font-semibold truncate max-w-[92px] text-left cursor-pointer hover:text-amber-300 ${
+                                    isPlayer ? 'text-amber-200 underline decoration-amber-400/60' : 'text-white'
+                                  }`}
+                                >
+                                  {fDef.shortName}
+                                </button>
+                              ) : (
+                                <span className="font-semibold text-white truncate max-w-[118px]">
+                                  {fDef.shortName}
                                 </span>
+                              )}
+                              {gameState.gameMode === 'spectator' && row.botId ? (
+                                onChangeBotAssignment ? (
+                                  <select
+                                    aria-label={`AI bot for ${fDef.name}`}
+                                    value={row.botId}
+                                    onChange={(e) => {
+                                      onChangeBotAssignment(row.factionId, e.target.value as BotStrategyId);
+                                      e.currentTarget.blur();
+                                    }}
+                                    className="rounded border border-slate-600/80 bg-slate-900 px-1 py-0.5 font-mono-nums text-[9px] uppercase text-sky-300 outline-none focus:border-amber-400 cursor-pointer"
+                                  >
+                                    <optgroup label="MAHARGHYA">
+                                      {BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('MAHARGHYA')).map((b) => (
+                                        <option key={b.id} value={b.id} className="bg-slate-900 text-white">
+                                          {b.name.replace(/\s*\(MAHARGHYA\)/, '').toUpperCase()}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="KULDEEP">
+                                      {BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('KULDEEP')).map((b) => (
+                                        <option key={b.id} value={b.id} className="bg-slate-900 text-white">
+                                          {b.name.replace(/\s*\(KULDEEP\)/, '').toUpperCase()}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="Built-in">
+                                      {BOT_STRATEGY_LIST.filter(
+                                        (b) => !b.sourceLabel.includes('MAHARGHYA') && !b.sourceLabel.includes('KULDEEP')
+                                      ).map((b) => (
+                                        <option key={b.id} value={b.id} className="bg-slate-900 text-white">
+                                          {b.id.toUpperCase()}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  </select>
+                                ) : (
+                                  <span className="font-mono-nums text-[9px] uppercase text-sky-300">
+                                    {row.botId}
+                                  </span>
+                                )
                               ) : !isPlayer ? (
                                 <span
                                   className={`text-[9px] uppercase ${

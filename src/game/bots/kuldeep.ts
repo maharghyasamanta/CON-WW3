@@ -1,6 +1,7 @@
 import { NEUTRAL_FACTION_ID, UNIT_DEFS } from '../mapData';
 import { BuildingType, UnitType } from '../types';
 import {
+  canRecruitOfficerPerceived,
   canRecruitPerceived,
   canStartBuildPerceived,
   canStartResearchPerceived,
@@ -10,8 +11,9 @@ import {
   getHostileUnitsInProvince,
   getOwnProvinces,
   isHostilePerceived,
+  pickBestMissileStrike,
 } from './aiCore';
-import { BotStrategy, CountryPerception } from './types';
+import { BotStrategy } from './types';
 
 const ECONOMY_RESEARCH_PLAN = [
   'defense_1',
@@ -22,6 +24,7 @@ const ECONOMY_RESEARCH_PLAN = [
   'defense_2',
   'naval_1',
   'naval_2',
+  'nuclear_1',
 ];
 
 const OPENING_RECRUIT_PLAN: UnitType[] = [
@@ -72,11 +75,11 @@ export const kuldeepStrategy: BotStrategy = {
       }
     }
 
-    // Secondary phase: airbase/navalbase projection & capital bunkers
+    // Secondary phase: airbase/navalbase projection, silos for endgame latch & capital bunkers
     const order: BuildingType[] =
       perception.doctrine === 'naval'
-        ? ['navalbase', 'industry', 'airbase', 'fort']
-        : ['airbase', 'fort', 'industry', 'navalbase'];
+        ? ['navalbase', 'industry', 'silo', 'airbase', 'antiair', 'fort']
+        : ['airbase', 'silo', 'fort', 'antiair', 'industry', 'navalbase'];
 
     for (const p of ownProvs) {
       for (const bt of order) {
@@ -94,8 +97,7 @@ export const kuldeepStrategy: BotStrategy = {
       .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
     if (ownProvs.length === 0) return null;
 
-    const unitCap = Math.min(22, 6 + ownProvs.length * 2);
-    if (perception.ownUnits.length >= unitCap) return null;
+    // No artificial unit cap: limited only by economy, resources, manpower, and production queues
 
     const chosenProv = ownProvs[0];
     const idx = perception.memory.planStep % OPENING_RECRUIT_PLAN.length;
@@ -232,5 +234,42 @@ export const kuldeepStrategy: BotStrategy = {
     }
 
     return moves;
+  },
+
+  pickMissile(perception) {
+    // UNO v5 saves ordnance until the armyLatch flips, then unleashes coordinated endgame siege strikes
+    if (!perception.memory.armyLatch) return null;
+    return pickBestMissileStrike(perception, true, 240);
+  },
+
+  pickOfficer(perception) {
+    const hub = getOwnProvinces(perception).sort(
+      (a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue
+    )[0];
+    if (!hub) return null;
+    const order = perception.memory.armyLatch
+      ? ['long_bow', 'thunderhead', 'iron_bastion', 'logistics_arc']
+      : ['logistics_arc', 'iron_bastion', 'long_bow'];
+    for (const officerId of order) {
+      if (canRecruitOfficerPerceived(perception, officerId) && perception.resources.funds >= 400) {
+        return { officerId, provinceId: hub.id };
+      }
+    }
+    return null;
+  },
+
+  pickDiplomacy(perception) {
+    // Stays peaceful while ramping economy; opens war only once armyLatch is ready
+    if (!perception.memory.armyLatch) return null;
+    const wars = Object.values(perception.diplomacy).filter((s) => s === 'war').length;
+    if (wars > 0) return null;
+    const rival = Object.entries(perception.diplomacy)
+      .filter(([, s]) => s === 'peace')
+      .map(([fid]) => ({ fid, rel: perception.relations[fid] ?? 0 }))
+      .sort((a, b) => a.rel - b.rel)[0];
+    if (rival && rival.rel <= -10) {
+      return { targetFactionId: rival.fid, status: 'war' };
+    }
+    return null;
   },
 };

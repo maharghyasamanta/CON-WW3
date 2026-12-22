@@ -39,6 +39,7 @@ import {
 } from './officers';
 import {
   BOT_STRATEGIES,
+  BOT_STRATEGY_LIST,
   buildCountryPerception,
   computeAiActions,
   createEmptyBotMemory,
@@ -704,4 +705,109 @@ test('all 10 playable countries initialize cleanly and single-province nations s
     }
   }
 });
+
+test('all 16 bots from GAME-BOT-IIT-MADRAS plus standard doctrine are registered and execute safely', () => {
+  assert.equal(BOT_STRATEGY_LIST.length, 16);
+  const maharghyaBots = BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('MAHARGHYA'));
+  const kuldeepBots = BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('KULDEEP'));
+  assert.equal(maharghyaBots.length, 8);
+  assert.equal(kuldeepBots.length, 7);
+
+  for (const bot of BOT_STRATEGY_LIST) {
+    assert.equal(BOT_STRATEGIES[bot.id], bot);
+    const state = createInitialGameState('india', 'BotCheck', 4, {
+      gameMode: 'spectator',
+      botAssignments: { pakistan: bot.id },
+    });
+    const mem = createEmptyBotMemory();
+    const actions = computeAiActions(state, 'pakistan', () => 0.1, bot.id, mem);
+    assert.ok(Array.isArray(actions), `${bot.id} must return action array`);
+    for (const a of actions) {
+      assert.equal(a.factionId, 'pakistan');
+      if (a.kind === 'move') {
+        assert.ok(a.unitId && a.targetProvinceId);
+      }
+    }
+  }
+});
+
+test('WW3-adapted bots execute distinct missile, officer, and diplomacy motives safely', () => {
+  // 1. killer_bot (warmonger + nuclear_blitz) fires nuclear missile and escalates peace->war
+  const kState = createInitialGameState('india', 'KillerWW3', 4, {
+    gameMode: 'spectator',
+    botAssignments: { india: 'killer_bot' },
+  });
+  kState.nations.india.resources = { funds: 1200, supplies: 500, fuel: 500, manpower: 300, rare: 300 };
+  kState.nations.india.tech.unlocked.push('nuclear_1');
+  kState.provinces.ind_delhi.buildings.silo = 2;
+  kState.nations.india.diplomacy.bangladesh = 'peace';
+  kState.nations.india.relations.bangladesh = -20;
+
+  const kActs = computeAiActions(kState, 'india', () => 0.1, 'killer_bot', createEmptyBotMemory());
+  assert.ok(
+    kActs.some((a) => a.kind === 'missile' && a.missileKind === 'nuclear'),
+    'killer_bot should launch nuclear strike when silo, tech, and funds are ready'
+  );
+  assert.ok(
+    kActs.some((a) => a.kind === 'officer'),
+    'killer_bot should recruit a spearhead officer when wealthy'
+  );
+  assert.ok(
+    kActs.some((a) => a.kind === 'diplomacy' && a.diplomacyStatus === 'war'),
+    'killer_bot should escalate hostile borders to war'
+  );
+
+  // 2. starter_cpp (pure rush baseline) never launches missiles, hires officers, or changes diplomacy
+  const sState = createInitialGameState('india', 'CppWW3', 4, {
+    gameMode: 'spectator',
+    botAssignments: { india: 'starter_cpp' },
+  });
+  sState.nations.india.resources = { funds: 1200, supplies: 500, fuel: 500, manpower: 300, rare: 300 };
+  sState.nations.india.tech.unlocked.push('nuclear_1');
+  sState.provinces.ind_delhi.buildings.silo = 2;
+  const sActs = computeAiActions(sState, 'india', () => 0.1, 'starter_cpp', createEmptyBotMemory());
+  assert.ok(!sActs.some((a) => a.kind === 'missile' || a.kind === 'officer' || a.kind === 'diplomacy'));
+
+  // 3. maharghya (adaptive vanguard) recruits officer when funded and emits conventional missile strike
+  const mState = createInitialGameState('india', 'IgrisWW3', 4, {
+    gameMode: 'spectator',
+    botAssignments: { india: 'maharghya' },
+  });
+  mState.nations.india.resources = { funds: 1000, supplies: 500, fuel: 500, manpower: 300, rare: 200 };
+  mState.provinces.ind_delhi.buildings.silo = 1;
+  const mActs = computeAiActions(mState, 'india', () => 0.1, 'maharghya', createEmptyBotMemory());
+  assert.ok(mActs.some((a) => a.kind === 'officer'));
+  assert.ok(mActs.some((a) => a.kind === 'missile' && a.missileKind === 'conventional'));
+});
+
+test('all 16 bots have no artificial unit cap and keep recruiting beyond 45 units when funded', () => {
+  for (const bot of BOT_STRATEGY_LIST) {
+    const state = createInitialGameState('india', 'NoCapTest', 4, {
+      gameMode: 'spectator',
+      botAssignments: { india: bot.id },
+    });
+    state.nations.india.resources = {
+      funds: 5000,
+      supplies: 5000,
+      fuel: 5000,
+      manpower: 5000,
+      rare: 2000,
+    };
+    const templateUnit = state.units.find((u) => u.owner === 'india')!;
+    for (let i = 0; i < 45; i++) {
+      state.units.push({
+        ...templateUnit,
+        id: `extra_${bot.id}_${i}`,
+      });
+    }
+    const acts = computeAiActions(state, 'india', () => 0.1, bot.id, createEmptyBotMemory());
+    assert.ok(
+      acts.some((a) => a.kind === 'recruit'),
+      `${bot.id} must still recruit when holding 45+ units and abundant resources`
+    );
+  }
+});
+
+
+
 

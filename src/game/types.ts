@@ -4,7 +4,23 @@ export type GameMode = 'campaign' | 'spectator';
 
 export type FactionId = string;
 
-export type BotStrategyId = 'standard' | 'maharghya' | 'kuldeep';
+export type BotStrategyId =
+  | 'maharghya'
+  | 'legend_3'
+  | 'legend'
+  | 'legend_2'
+  | 'conquest_heuristic'
+  | 'starter_python_plus'
+  | 'starter_python'
+  | 'starter_cpp'
+  | 'kuldeep'
+  | 'apex_bot'
+  | 'omni_bot'
+  | 'killer_bot'
+  | 'killer_bot_2'
+  | 'uno_v3'
+  | 'uno_v4'
+  | 'standard';
 
 export type UnitType =
   | 'infantry'

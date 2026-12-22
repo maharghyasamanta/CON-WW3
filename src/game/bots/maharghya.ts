@@ -1,6 +1,7 @@
 import { NEUTRAL_FACTION_ID, UNIT_DEFS } from '../mapData';
 import { BuildingType, UnitType } from '../types';
 import {
+  canRecruitOfficerPerceived,
   canRecruitPerceived,
   canStartBuildPerceived,
   canStartResearchPerceived,
@@ -10,8 +11,9 @@ import {
   getHostileUnitsInProvince,
   getOwnProvinces,
   isHostilePerceived,
+  pickBestMissileStrike,
 } from './aiCore';
-import { BotStrategy, CountryPerception } from './types';
+import { BotStrategy } from './types';
 
 /**
  * MAHARGHYA Strategy Module (ported ideas from Igris & Legend3 in GAME-BOT-IIT-MADRAS)
@@ -49,7 +51,7 @@ export const maharghyaStrategy: BotStrategy = {
     if (enemyAir >= 2) order.push('air_1', 'air_2');
     if (enemySea >= 2) order.push('naval_1', 'naval_2');
     if (enemyArmor >= 2) order.push('armor_1', 'armor_2');
-    order.push('defense_1', 'armor_1', 'air_1', 'naval_1', 'armor_2', 'air_2', 'defense_2', 'naval_2');
+    order.push('defense_1', 'armor_1', 'air_1', 'naval_1', 'armor_2', 'air_2', 'defense_2', 'naval_2', 'nuclear_1');
 
     for (const tid of order) {
       if (canStartResearchPerceived(perception, tid)) return tid;
@@ -84,12 +86,15 @@ export const maharghyaStrategy: BotStrategy = {
     if (!b) return null;
 
     const candidates: BuildingType[] = [];
+    const sawEnemyAir = Object.values(perception.memory.enemySightings).some(
+      (s) => isHostilePerceived(perception, s.owner) && (s.type === 'fighter' || s.type === 'bomber')
+    );
     if (isFrontline(targetProv.id) || pressure >= 2.0) {
-      candidates.push('fort', 'industry', 'airbase', 'navalbase');
+      candidates.push('fort', ...(sawEnemyAir ? (['antiair'] as BuildingType[]) : []), 'industry', 'silo', 'airbase', 'navalbase');
     } else if (perception.doctrine === 'naval' && targetProv.isCoastal) {
-      candidates.push('navalbase', 'industry', 'airbase', 'fort');
+      candidates.push('navalbase', 'industry', 'airbase', 'antiair', 'fort');
     } else {
-      candidates.push('industry', 'airbase', 'navalbase', 'fort');
+      candidates.push('industry', ...(sawEnemyAir ? (['antiair'] as BuildingType[]) : []), 'airbase', 'silo', 'navalbase', 'fort');
     }
 
     // Build probability increases smoothly with combat pressure (mirrors Igris adaptive posture)
@@ -108,8 +113,7 @@ export const maharghyaStrategy: BotStrategy = {
     const ownProvs = getOwnProvinces(perception).filter((p) => (p.productionQueueLen ?? 0) < 2);
     if (ownProvs.length === 0) return null;
 
-    const unitCap = Math.min(20, 5 + ownProvs.length * 2);
-    if (perception.ownUnits.length >= unitCap) return null;
+    // No artificial unit cap: limited only by economy, resources, manpower, and production queues
 
     // Count observed enemy unit types for counter-unit adaptation
     const observedCounts: Partial<Record<UnitType, number>> = {};
@@ -124,11 +128,11 @@ export const maharghyaStrategy: BotStrategy = {
       priority.push('infantry');
     }
     if ((observedCounts.cruiser ?? 0) > 0) priority.push('submarine');
-    if ((observedCounts.bomber ?? 0) > 0) priority.push('fighter');
+    if ((observedCounts.bomber ?? 0) > 0) priority.push('sam', 'fighter');
     if ((observedCounts.infantry ?? 0) >= 2 || (observedCounts.tank ?? 0) >= 1) {
       priority.push('artillery', 'tank');
     }
-    priority.push('tank', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine', 'cruiser');
+    priority.push('tank', 'artillery', 'fighter', 'sam', 'infantry', 'bomber', 'submarine', 'cruiser');
 
     const sortedProvs = [...ownProvs].sort((a, b) => b.vpValue - a.vpValue);
     const chosenProv =
@@ -250,5 +254,52 @@ export const maharghyaStrategy: BotStrategy = {
     }
 
     return moves;
+  },
+
+  pickMissile(perception) {
+    // Adaptive Vanguard fires precision conventional strikes on enemy clusters and nuclear only under heavy war pressure
+    return pickBestMissileStrike(perception, perception.memory.combatPressure >= 2.2, 260);
+  },
+
+  pickOfficer(perception) {
+    const ownProvs = getOwnProvinces(perception).sort(
+      (a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue
+    );
+    const hub = ownProvs[0];
+    if (!hub) return null;
+    const sawAir = Object.values(perception.memory.enemySightings).some(
+      (s) => isHostilePerceived(perception, s.owner) && (s.type === 'fighter' || s.type === 'bomber')
+    );
+    const order = perception.memory.combatPressure >= 2.0
+      ? ['iron_bastion', 'thunderhead', 'long_bow', 'logistics_arc']
+      : sawAir
+        ? ['skywarden', 'thunderhead', 'logistics_arc', 'iron_bastion']
+        : ['thunderhead', 'logistics_arc', 'iron_bastion', 'long_bow'];
+    for (const officerId of order) {
+      if (canRecruitOfficerPerceived(perception, officerId) && perception.resources.funds >= 420) {
+        return { officerId, provinceId: hub.id };
+      }
+    }
+    return null;
+  },
+
+  pickDiplomacy(perception) {
+    // Avoid reckless multi-front wars; seek peace with secondary foes when pressured, or coalition with friendly neighbors
+    const wars = Object.entries(perception.diplomacy).filter(([, s]) => s === 'war');
+    if (perception.memory.combatPressure >= 3.2 && wars.length >= 2) {
+      const weakestRel = wars
+        .map(([fid]) => ({ fid, rel: perception.relations[fid] ?? 0 }))
+        .sort((a, b) => b.rel - a.rel)[0];
+      if (weakestRel && weakestRel.rel > -55) {
+        return { targetFactionId: weakestRel.fid, status: 'peace' };
+      }
+    }
+    if (wars.length <= 1) {
+      const friendly = Object.entries(perception.diplomacy).find(
+        ([fid, s]) => s === 'peace' && (perception.relations[fid] ?? 0) >= 35
+      );
+      if (friendly) return { targetFactionId: friendly[0], status: 'coalition' };
+    }
+    return null;
   },
 };

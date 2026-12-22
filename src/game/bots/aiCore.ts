@@ -1,5 +1,6 @@
 import {
   BUILDING_DEFS,
+  MISSILE_DEFS,
   NEUTRAL_FACTION_ID,
   PROVINCE_DEFS,
   PROVINCE_MAP,
@@ -8,7 +9,8 @@ import {
   UNIT_DEFS,
   getFactionDef,
 } from '../mapData';
-import { canAfford, canRecruitUnit, findRoute, getBuildingCost } from '../rules';
+import { getOfficerDef } from '../officers';
+import { canAfford, canRecruitUnit, findRoute, getBuildingCost, getProvinceDistanceHops } from '../rules';
 import { BuildingType, FactionId, GameState, UnitType } from '../types';
 import {
   AiAction,
@@ -106,6 +108,10 @@ export function buildCountryPerception(
       isVisible,
       owner: isVisible && pState ? pState.owner : (memory.lastSeenOwners[def.id] ?? null),
       buildings: isVisible && pState ? { ...pState.buildings } : null,
+      moralePct:
+        isVisible && pState && pState.maxHp > 0
+          ? Math.max(0, Math.min(100, Math.round((pState.hp / pState.maxHp) * 100)))
+          : null,
       productionQueueLen: isOwn && pState ? pState.productionQueue.length : null,
       underAttack: isVisible && pState ? pState.underAttackTimer > 0 : false,
     };
@@ -194,6 +200,7 @@ export function buildCountryPerception(
       : { unlocked: [], activeId: null, remainingSec: 0, totalSec: 0 },
     diplomacy: nation ? { ...nation.diplomacy } : {},
     relations: nation ? { ...nation.relations } : {},
+    ownOfficerIds: (state.officers ?? []).filter((o) => o.owner === factionId).map((o) => o.id),
     visibleProvinceIds,
     provinces,
     ownUnits,
@@ -379,5 +386,139 @@ export function executeStrategy(
     }
   }
 
+  // Grand strategy actions: Diplomacy, Missile Silos, and Special Officers (all fog-safe)
+  const diplo = strategy.pickDiplomacy?.(perception, rng);
+  if (
+    diplo &&
+    diplo.targetFactionId !== factionId &&
+    diplo.targetFactionId !== NEUTRAL_FACTION_ID &&
+    perception.diplomacy[diplo.targetFactionId] &&
+    perception.diplomacy[diplo.targetFactionId] !== diplo.status
+  ) {
+    actions.push({
+      kind: 'diplomacy',
+      factionId,
+      targetFactionId: diplo.targetFactionId,
+      diplomacyStatus: diplo.status,
+    });
+  }
+
+  const officerPick = strategy.pickOfficer?.(perception, rng);
+  if (officerPick && !perception.ownOfficerIds.includes(officerPick.officerId)) {
+    const oDef = getOfficerDef(officerPick.officerId);
+    const prov = perception.provinces[officerPick.provinceId];
+    if (
+      oDef &&
+      prov &&
+      prov.owner === factionId &&
+      !prov.isSea &&
+      perception.resources.funds >= oDef.costFunds &&
+      perception.resources.rare >= oDef.costRare
+    ) {
+      actions.push({
+        kind: 'officer',
+        factionId,
+        officerId: officerPick.officerId,
+        provinceId: officerPick.provinceId,
+      });
+    }
+  }
+
+  const missile = strategy.pickMissile?.(perception, rng);
+  if (missile) {
+    const mDef = MISSILE_DEFS[missile.kind];
+    const fromP = perception.provinces[missile.fromProvinceId];
+    const targetP = perception.provinces[missile.targetProvinceId];
+    const siloLvl = fromP?.buildings?.silo ?? 0;
+    if (
+      fromP &&
+      targetP &&
+      fromP.owner === factionId &&
+      !fromP.isSea &&
+      !targetP.isSea &&
+      isHostilePerceived(perception, targetP.owner) &&
+      siloLvl >= mDef.minSiloLevel &&
+      (!mDef.requiresTech || perception.tech.unlocked.includes(mDef.requiresTech)) &&
+      getProvinceDistanceHops(missile.fromProvinceId, missile.targetProvinceId) <= mDef.rangeHops &&
+      canAfford(perception.resources, mDef.cost)
+    ) {
+      actions.push({
+        kind: 'missile',
+        factionId,
+        provinceId: missile.fromProvinceId,
+        targetProvinceId: missile.targetProvinceId,
+        missileKind: missile.kind,
+      });
+    }
+  }
+
   return actions;
+}
+
+export function canLaunchMissilePerceived(
+  perception: CountryPerception,
+  fromProvinceId: string,
+  targetProvinceId: string,
+  kind: 'conventional' | 'nuclear'
+): boolean {
+  const mDef = MISSILE_DEFS[kind];
+  const fromP = perception.provinces[fromProvinceId];
+  const targetP = perception.provinces[targetProvinceId];
+  if (!fromP || !targetP || fromP.owner !== perception.factionId || fromP.isSea || targetP.isSea) return false;
+  if (!isHostilePerceived(perception, targetP.owner)) return false;
+  if ((fromP.buildings?.silo ?? 0) < mDef.minSiloLevel) return false;
+  if (mDef.requiresTech && !perception.tech.unlocked.includes(mDef.requiresTech)) return false;
+  if (getProvinceDistanceHops(fromProvinceId, targetProvinceId) > mDef.rangeHops) return false;
+  return canAfford(perception.resources, mDef.cost);
+}
+
+export function canRecruitOfficerPerceived(
+  perception: CountryPerception,
+  officerId: string
+): boolean {
+  if (perception.ownOfficerIds.includes(officerId)) return false;
+  const oDef = getOfficerDef(officerId);
+  if (!oDef) return false;
+  return perception.resources.funds >= oDef.costFunds && perception.resources.rare >= oDef.costRare;
+}
+
+export function pickBestMissileStrike(
+  perception: CountryPerception,
+  preferNuclear: boolean,
+  reserveFunds = 240
+): { fromProvinceId: string; targetProvinceId: string; kind: 'conventional' | 'nuclear' } | null {
+  const silos = getOwnProvinces(perception).filter((p) => (p.buildings?.silo ?? 0) >= 1);
+  if (silos.length === 0) return null;
+
+  const kinds: Array<'conventional' | 'nuclear'> = preferNuclear
+    ? ['nuclear', 'conventional']
+    : ['conventional'];
+
+  const targets = Object.values(perception.provinces)
+    .filter((p) => !p.isSea && p.isVisible && isHostilePerceived(perception, p.owner))
+    .map((p) => {
+      const enemies = getHostileUnitsInProvince(perception, p.id);
+      const score =
+        (p.isCapital ? 80 : 0) +
+        p.vpValue * 2.5 +
+        enemies.length * 28 +
+        (p.buildings?.industry ?? 0) * 10 +
+        (p.buildings?.silo ?? 0) * 20;
+      return { id: p.id, score, enemies: enemies.length, isCapital: p.isCapital };
+    })
+    .filter((t) => t.isCapital || t.enemies >= 2 || t.score >= 55)
+    .sort((a, b) => b.score - a.score);
+
+  for (const kind of kinds) {
+    const cost = MISSILE_DEFS[kind].cost;
+    if (perception.resources.funds < (cost.funds ?? 0) + reserveFunds) continue;
+    for (const silo of silos) {
+      for (const target of targets) {
+        if (canLaunchMissilePerceived(perception, silo.id, target.id, kind)) {
+          return { fromProvinceId: silo.id, targetProvinceId: target.id, kind };
+        }
+      }
+    }
+  }
+  return null;
 }

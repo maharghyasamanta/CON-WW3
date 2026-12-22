@@ -892,6 +892,15 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           if (a.kind === 'move' && a.unitId && a.targetProvinceId) {
             issueMoveOrder(state, a.unitId, a.targetProvinceId);
           }
+          if (a.kind === 'diplomacy' && a.targetFactionId && a.diplomacyStatus) {
+            setDiplomacy(state, factionId, a.targetFactionId, a.diplomacyStatus);
+          }
+          if (a.kind === 'officer' && a.officerId && a.provinceId) {
+            recruitOfficer(state, factionId, a.officerId, a.provinceId);
+          }
+          if (a.kind === 'missile' && a.provinceId && a.targetProvinceId && a.missileKind) {
+            launchMissile(state, factionId, a.provinceId, a.targetProvinceId, a.missileKind);
+          }
         }
       }
     }

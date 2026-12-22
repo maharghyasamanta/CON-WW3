@@ -1,9 +1,9 @@
-import { BuildingType, DiplomaticStatus, FactionId, Resources, TechState, UnitType } from '../types';
+import { BotStrategyId, BuildingType, DiplomaticStatus, FactionId, Resources, TechState, UnitType } from '../types';
 
-export type BotStrategyId = 'standard' | 'maharghya' | 'kuldeep';
+export type { BotStrategyId };
 
 export interface AiAction {
-  kind: 'recruit' | 'build' | 'move' | 'research';
+  kind: 'recruit' | 'build' | 'move' | 'research' | 'missile' | 'officer' | 'diplomacy';
   factionId: FactionId;
   provinceId?: string;
   unitType?: UnitType;
@@ -11,6 +11,10 @@ export interface AiAction {
   unitId?: string;
   targetProvinceId?: string;
   techId?: string;
+  missileKind?: 'conventional' | 'nuclear';
+  officerId?: string;
+  targetFactionId?: FactionId;
+  diplomacyStatus?: DiplomaticStatus;
 }
 
 export interface PerceivedUnit {
@@ -37,6 +41,8 @@ export interface PerceivedProvince {
   owner: FactionId | null;
   /** Exact only for own or currently visible provinces; null when fogged. */
   buildings: Record<BuildingType, number> | null;
+  /** Exact only for own or currently visible provinces; null when fogged. */
+  moralePct: number | null;
   /** Exact only for own provinces. */
   productionQueueLen: number | null;
   /** True only for own/visible provinces currently under attack. */
@@ -74,6 +80,7 @@ export interface CountryPerception {
   tech: TechState;
   diplomacy: Record<FactionId, DiplomaticStatus>;
   relations: Record<FactionId, number>;
+  ownOfficerIds: string[];
   visibleProvinceIds: Set<string>;
   provinces: Record<string, PerceivedProvince>;
   ownUnits: PerceivedUnit[];
@@ -93,4 +100,16 @@ export interface BotStrategy {
   pickBuild(perception: CountryPerception, rng: () => number): { provinceId: string; buildingType: BuildingType } | null;
   pickRecruit(perception: CountryPerception, rng: () => number): { provinceId: string; unitType: UnitType } | null;
   pickMoves(perception: CountryPerception, rng: () => number): Array<{ unitId: string; targetProvinceId: string }>;
+  pickMissile?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { fromProvinceId: string; targetProvinceId: string; kind: 'conventional' | 'nuclear' } | null;
+  pickOfficer?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { officerId: string; provinceId: string } | null;
+  pickDiplomacy?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { targetFactionId: FactionId; status: DiplomaticStatus } | null;
 }

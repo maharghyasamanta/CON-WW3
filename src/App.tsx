@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DEFAULT_BOT_ASSIGNMENTS } from './game/ai';
+import { DEFAULT_BOT_ASSIGNMENTS, getBotStrategy } from './game/ai';
 import { tacticalAudio } from './game/audio';
 import {
   assignOfficer,
@@ -18,7 +18,15 @@ import {
   startResearch,
   stepSimulation,
 } from './game/engine';
-import { ARENA_LIST, DEFAULT_ARENA_ID, DEFAULT_PLAYER_FACTION, PLAYABLE_FACTIONS, PROVINCE_MAP } from './game/mapData';
+import {
+  ARENA_LIST,
+  DEFAULT_ARENA_ID,
+  DEFAULT_PLAYER_FACTION,
+  PLAYABLE_FACTIONS,
+  PROVINCE_DEFS,
+  PROVINCE_MAP,
+  getFactionDef,
+} from './game/mapData';
 import {
   ArenaId,
   BotStrategyId,
@@ -418,6 +426,50 @@ export default function App() {
     [syncUi]
   );
 
+  const handleSpectateFaction = useCallback(
+    (factionId: FactionId) => {
+      const st = stateRef.current;
+      if (st.gameMode !== 'spectator') return;
+      if (!st.nations[factionId]) return;
+      st.playerFaction = factionId;
+      const capitalDef =
+        PROVINCE_DEFS.find(
+          (p) => !p.isSea && p.isCapital && st.provinces[p.id]?.owner === factionId
+        ) ??
+        PROVINCE_DEFS.find((p) => !p.isSea && st.provinces[p.id]?.owner === factionId) ??
+        PROVINCE_DEFS.find((p) => !p.isSea && p.initialOwner === factionId);
+      if (capitalDef) {
+        st.selectedProvinceId = capitalDef.id;
+        st.selectedUnitId = null;
+        setFocusTarget((prev) => ({
+          lat: capitalDef.lat,
+          lng: capitalDef.lng,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
+      tacticalAudio.playSelect();
+      showToast(`Spectating ${getFactionDef(factionId).name}`);
+      saveCampaign(st);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleChangeBotAssignment = useCallback(
+    (factionId: FactionId, botId: BotStrategyId) => {
+      const st = stateRef.current;
+      const nation = st.nations[factionId];
+      if (!nation) return;
+      nation.botId = botId;
+      setBotAssignments((prev) => ({ ...prev, [factionId]: botId }));
+      tacticalAudio.playSelect();
+      showToast(`${getFactionDef(factionId).name} AI → ${getBotStrategy(botId).name}`);
+      saveCampaign(st);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
   const gameState = stateRef.current;
 
   return (
@@ -498,6 +550,7 @@ export default function App() {
             onToggleMapMode={setMapMode}
             onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? 'none' : d))}
             onJumpToEvent={handleFocusProvince}
+            onSpectateFaction={handleSpectateFaction}
           />
 
           {/* Selected Province / Unit Contextual Panel */}
@@ -527,6 +580,8 @@ export default function App() {
             onRecruitOfficer={handleRecruitOfficer}
             onAssignOfficer={handleAssignOfficer}
             onFocusProvince={handleFocusProvince}
+            onSpectateFaction={handleSpectateFaction}
+            onChangeBotAssignment={handleChangeBotAssignment}
           />
 
           {/* Action Feedback Toast */}

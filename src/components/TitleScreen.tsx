@@ -321,11 +321,29 @@ export function TitleScreen({
                           }
                           className="rounded border border-slate-600 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-sky-200 outline-none focus:border-amber-400 cursor-pointer"
                         >
-                          {BOT_STRATEGY_LIST.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.name}
-                            </option>
-                          ))}
+                          <optgroup label="MAHARGHYA Bots (8)">
+                            {BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('MAHARGHYA')).map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="KULDEEP Bots (7)">
+                            {BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('KULDEEP')).map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Built-in">
+                            {BOT_STRATEGY_LIST.filter(
+                              (b) => !b.sourceLabel.includes('MAHARGHYA') && !b.sourceLabel.includes('KULDEEP')
+                            ).map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
+                          </optgroup>
                         </select>
                       </div>
                     );

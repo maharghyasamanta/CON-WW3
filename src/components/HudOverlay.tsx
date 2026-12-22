@@ -13,14 +13,14 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { getFactionDef } from '../game/mapData';
+import { PLAYABLE_FACTIONS, getFactionDef } from '../game/mapData';
 import {
   formatDuration,
   getCoalitionVictoryPoints,
   getNationIncomePerHour,
   getVictoryPoints,
 } from '../game/rules';
-import { GameSpeed, GameState } from '../game/types';
+import { FactionId, GameSpeed, GameState } from '../game/types';
 
 export type ActiveDrawer = 'none' | 'news' | 'research' | 'diplomacy' | 'officers' | 'intel';
 export type MapMode = 'canvas' | 'satellite';
@@ -37,6 +37,7 @@ interface HudOverlayProps {
   onToggleMapMode: (mode: MapMode) => void;
   onToggleDrawer: (drawer: ActiveDrawer) => void;
   onJumpToEvent: (provinceId?: string) => void;
+  onSpectateFaction?: (factionId: FactionId) => void;
 }
 
 export function HudOverlay({
@@ -51,6 +52,7 @@ export function HudOverlay({
   onToggleMapMode,
   onToggleDrawer,
   onJumpToEvent,
+  onSpectateFaction,
 }: HudOverlayProps) {
   const nation = gameState.nations[gameState.playerFaction];
   const fDef = getFactionDef(gameState.playerFaction);
@@ -72,16 +74,47 @@ export function HudOverlay({
         >
           <div className="flex items-center gap-2 pr-2 border-r border-slate-600/50">
             <span
-              className="inline-block h-3.5 w-3.5 rounded-sm border border-white/50"
+              className="inline-block h-3.5 w-3.5 shrink-0 rounded-sm border border-white/50"
               style={{ backgroundColor: fDef.color }}
             />
             <div className="leading-tight">
               <div className="flex items-center gap-1.5 font-display text-sm font-bold tracking-wide text-white whitespace-nowrap">
-                <span>{gameState.gameMode === 'spectator' ? 'SPECTATOR' : fDef.shortName}</span>
+                {gameState.gameMode === 'spectator' && onSpectateFaction ? (
+                  <label className="flex items-center gap-1.5">
+                    <span className="sr-only">Spectate country</span>
+                    <select
+                      aria-label="Spectate country"
+                      value={gameState.playerFaction}
+                      onChange={(e) => {
+                        onSpectateFaction(e.target.value as FactionId);
+                        e.currentTarget.blur();
+                      }}
+                      className="max-w-[195px] truncate rounded border border-amber-300/40 bg-slate-900/95 px-1.5 py-0.5 font-display text-xs font-bold tracking-wide text-amber-200 outline-none hover:border-amber-300 focus:border-sky-400 cursor-pointer"
+                    >
+                      {PLAYABLE_FACTIONS.map((fid) => {
+                        const def = getFactionDef(fid);
+                        const bot = gameState.nations[fid]?.botId;
+                        return (
+                          <option key={fid} value={fid} className="bg-slate-900 text-white">
+                            {def.shortName} · {def.name}
+                            {bot ? ` (${bot.replace(/_/g, ' ').toUpperCase()})` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </label>
+                ) : (
+                  <span>{gameState.gameMode === 'spectator' ? 'SPECTATOR' : fDef.shortName}</span>
+                )}
                 <span>· Day {gameState.day}</span>
               </div>
-              <div className="font-mono-nums text-[10px] text-sky-300">
-                {String(gameState.hour).padStart(2, '0')}:00 HRS
+              <div className="flex items-center gap-1.5 font-mono-nums text-[10px] text-sky-300">
+                <span>{String(gameState.hour).padStart(2, '0')}:00 HRS</span>
+                {gameState.gameMode === 'spectator' && (
+                  <span className="font-sans text-[9px] font-semibold uppercase tracking-wider text-amber-300">
+                    Spectator
+                  </span>
+                )}
               </div>
             </div>
           </div>
