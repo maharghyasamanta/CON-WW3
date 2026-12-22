@@ -4,6 +4,7 @@ import {
   clearCampaignSave,
   createInitialGameState,
   issueMoveOrder,
+  issueStackMoveOrder,
   loadCampaign,
   saveCampaign,
   sendTribute,
@@ -244,6 +245,21 @@ export default function App() {
     [showToast, syncUi]
   );
 
+  const handleOrderStackMove = useCallback(
+    (sourceProvinceId: string, targetProvinceId: string) => {
+      const res = issueStackMoveOrder(
+        stateRef.current,
+        sourceProvinceId,
+        stateRef.current.playerFaction,
+        targetProvinceId
+      );
+      if (res.ok) tacticalAudio.playDeploy();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
   const handleRecruit = useCallback(
     (provinceId: string, unitType: UnitType) => {
       const res = startRecruiting(stateRef.current, stateRef.current.playerFaction, provinceId, unitType);
@@ -387,6 +403,7 @@ export default function App() {
             onBuild={handleBuild}
             onSelectUnit={handleSelectUnit}
             onOrderMove={handleOrderMove}
+            onOrderStackMove={handleOrderStackMove}
             onClose={() => {
               stateRef.current.selectedProvinceId = null;
               stateRef.current.selectedUnitId = null;

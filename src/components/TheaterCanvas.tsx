@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { FACTION_DEFS, PROVINCE_DEFS, PROVINCE_MAP, UNIT_DEFS } from '../game/mapData';
-import { canUnitEnter, findRoute, isHostile } from '../game/rules';
+import { canUnitEnter, findRoute, getRangedTargetProvinces, isHostile } from '../game/rules';
 import { FactionId, GameState, UnitEntity } from '../game/types';
 
 const WORLD_TERRAIN_IMG = '/src/assets/images/world_terrain_base_1797933768396.jpg';
@@ -73,7 +73,9 @@ function drawUnitIcon(
   isSelected: boolean,
   time: number,
   offsetX = 0,
-  offsetY = 0
+  offsetY = 0,
+  stackCount = 1,
+  stackHpPct?: number
 ) {
   const pos = project(unit.lat, unit.lng);
   const fDef = FACTION_DEFS[unit.owner];
@@ -149,6 +151,44 @@ function drawUnitIcon(
     ctx.moveTo(3.5, -3.5);
     ctx.lineTo(-3.5, 3.5);
     ctx.stroke();
+  } else if (unit.type === 'artillery') {
+    // Mobile MLRS rocket battery chassis + angled launcher pod
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-10, -5.5, 20, 11);
+    ctx.fillStyle = fillMain;
+    ctx.fillRect(-8.5, -4, 17, 8);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(-5, -3, 10, 2);
+    ctx.fillRect(-5, 1, 10, 2);
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -4);
+    ctx.lineTo(0, 4);
+    ctx.stroke();
+  } else if (unit.type === 'fighter') {
+    // Swept delta air superiority jet with twin vertical stabilizers
+    ctx.fillStyle = unit.hitFlash > 0.15 ? '#ffffff' : '#334155';
+    ctx.strokeStyle = fDef.borderColor;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(13, 0);
+    ctx.lineTo(2, -3);
+    ctx.lineTo(-4, -11);
+    ctx.lineTo(-8, -10);
+    ctx.lineTo(-5, -2.5);
+    ctx.lineTo(-10, -4.5);
+    ctx.lineTo(-11, -1);
+    ctx.lineTo(-9, 0);
+    ctx.lineTo(-11, 1);
+    ctx.lineTo(-10, 4.5);
+    ctx.lineTo(-5, 2.5);
+    ctx.lineTo(-8, 10);
+    ctx.lineTo(-4, 11);
+    ctx.lineTo(2, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
   } else if (unit.type === 'bomber') {
     // Iconic B-2 flying wing silhouette
     ctx.fillStyle = unit.hitFlash > 0.15 ? '#ffffff' : '#1f2937';
@@ -199,9 +239,26 @@ function drawUnitIcon(
   // Mini Nation Flag above unit
   drawFlagMini(ctx, 8, -5, unit.owner);
 
+  // Stack count badge for combined armies/fleets in the same province
+  if (stackCount > 1) {
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = fDef.borderColor;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.roundRect(-18, -14, 15, 11, 2.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 8.5px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`×${stackCount}`, -10.5, -8.3);
+    ctx.textBaseline = 'alphabetic';
+  }
+
   // Health bar + Vet chevrons
-  const hpPct = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
-  ctx.fillStyle = 'rgba(15,23,42,0.85)';
+  const hpPct = stackHpPct ?? Math.max(0, Math.min(1, unit.hp / unit.maxHp));
+  ctx.fillStyle = 'rgba(15,23,42,0.88)';
   ctx.fillRect(-11, 10, 22, 3.5);
   ctx.fillStyle = hpPct > 0.5 ? '#22c55e' : hpPct > 0.25 ? '#f59e0b' : '#ef4444';
   ctx.fillRect(-10.5, 10.5, 21 * hpPct, 2.5);
@@ -296,13 +353,15 @@ export function TheaterCanvas({
     const hitTest = (clientX: number, clientY: number) => {
       const { wx, wy } = screenToWorld(clientX, clientY);
       const st = stateRef.current;
-      // Check units first (player units prioritized)
+      // Check units first (player units prioritized), matching anchored stack positions
       let hitUnit: UnitEntity | null = null;
-      let bestUDist = 22;
+      let bestUDist = 24;
       for (const u of st.units) {
-        const p = project(u.lat, u.lng);
-        const offsetY = !u.toProvinceId && !PROVINCE_MAP[u.provinceId]?.isSea ? -14 : 0;
-        const d = Math.hypot(wx - p.x, wy - (p.y + offsetY));
+        const provDef = PROVINCE_MAP[u.provinceId];
+        const isStationaryLand = !u.toProvinceId && provDef && !provDef.isSea;
+        const anchor = isStationaryLand ? project(provDef.lat, provDef.lng) : project(u.lat, u.lng);
+        const offsetY = isStationaryLand ? -19 : 0;
+        const d = Math.hypot(wx - anchor.x, wy - (anchor.y + offsetY));
         const bias = u.owner === st.playerFaction ? -4 : 0;
         if (d + bias < bestUDist) {
           bestUDist = d + bias;
@@ -511,35 +570,29 @@ export function TheaterCanvas({
         ctx.fillRect(0, 0, BASE_W, BASE_H);
       }
 
-      // 2. Smooth territory washes (rounded quadratic tactical sectors colored by owning nation)
+      // 2. Crisp geopolitical territory sectors colored by owning nation
       for (const def of PROVINCE_DEFS) {
         if (def.isSea || def.polygon.length < 3) continue;
         const pState = st.provinces[def.id];
         if (!pState) continue;
         const fDef = FACTION_DEFS[pState.owner];
         const pts = def.polygon.map(([lat, lng]) => project(lat, lng));
-        const n = pts.length;
         ctx.beginPath();
-        const firstMidX = (pts[n - 1].x + pts[0].x) / 2;
-        const firstMidY = (pts[n - 1].y + pts[0].y) / 2;
-        ctx.moveTo(firstMidX, firstMidY);
-        for (let i = 0; i < n; i++) {
-          const next = pts[(i + 1) % n];
-          const midX = (pts[i].x + next.x) / 2;
-          const midY = (pts[i].y + next.y) / 2;
-          ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
         }
         ctx.closePath();
 
         const isSelected = st.selectedProvinceId === def.id;
         const isHovered = hoverProvinceRef.current === def.id;
         ctx.save();
-        ctx.globalAlpha = isSelected ? 0.92 : isHovered ? 0.85 : pState.owner === 'neutral' ? 0.55 : 0.78;
+        ctx.globalAlpha = isSelected ? 0.68 : isHovered ? 0.56 : pState.owner === 'neutral' ? 0.28 : 0.48;
         ctx.fillStyle = fDef.territoryFill;
         ctx.fill();
         ctx.restore();
 
-        ctx.lineWidth = isSelected ? 2.2 : isHovered ? 1.6 : 1;
+        ctx.lineWidth = isSelected ? 2.2 : isHovered ? 1.5 : 1;
         ctx.strokeStyle = isSelected ? '#ffffff' : isHovered ? '#bae6fd' : fDef.borderColor;
         ctx.stroke();
       }
@@ -587,8 +640,38 @@ export function TheaterCanvas({
       ctx.stroke();
       ctx.restore();
 
-      // 4. Preview route if player unit is selected and hovering valid province
+      // 4. Preview route & ranged bombardment arcs if player unit is selected
       const selectedUnit = st.selectedUnitId ? st.units.find((u) => u.id === st.selectedUnitId) : null;
+      if (selectedUnit && selectedUnit.owner === st.playerFaction) {
+        const rangeTargets = getRangedTargetProvinces(selectedUnit);
+        if (rangeTargets.length > 0 && !selectedUnit.toProvinceId) {
+          const originPt = project(selectedUnit.lat, selectedUnit.lng);
+          ctx.save();
+          for (const tid of rangeTargets) {
+            const tDef = PROVINCE_MAP[tid];
+            if (!tDef || Math.abs(selectedUnit.lng - tDef.lng) > 180) continue;
+            const tp = project(tDef.lat, tDef.lng);
+            const hasEnemy = st.units.some(
+              (u) => u.provinceId === tid && isHostile(st, selectedUnit.owner, u.owner)
+            );
+            ctx.strokeStyle = hasEnemy ? 'rgba(251, 146, 60, 0.78)' : 'rgba(250, 204, 21, 0.25)';
+            ctx.lineWidth = hasEnemy ? 2.0 : 1.0;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(originPt.x, originPt.y);
+            ctx.quadraticCurveTo((originPt.x + tp.x) / 2, (originPt.y + tp.y) / 2 - 14, tp.x, tp.y);
+            ctx.stroke();
+            if (hasEnemy) {
+              ctx.setLineDash([]);
+              ctx.beginPath();
+              ctx.arc(tp.x, tp.y, 13 + Math.sin(t * 5) * 2, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+      }
+
       if (selectedUnit && selectedUnit.owner === st.playerFaction && hoverProvinceRef.current) {
         const hoverId = hoverProvinceRef.current;
         const domain = UNIT_DEFS[selectedUnit.type].domain;
@@ -677,8 +760,19 @@ export function TheaterCanvas({
           ctx.stroke();
         }
 
-        // City dot
-        const r = def.isCapital ? 6.5 : 4.5;
+        // Active production progress ring around city
+        if (pState.productionQueue.length > 0 && pState.owner === st.playerFaction) {
+          const item = pState.productionQueue[0];
+          const frac = Math.max(0, Math.min(1, 1 - item.remainingSec / Math.max(1, item.totalSec)));
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 13, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+          ctx.stroke();
+        }
+
+        // City dot or capital star
+        const r = def.isCapital ? 6.8 : 4.4;
         ctx.fillStyle = '#0f172a';
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, r + 1.5, 0, Math.PI * 2);
@@ -692,18 +786,23 @@ export function TheaterCanvas({
           ctx.strokeStyle = fDef.color;
           ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, r + 5, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, r + 4.8, 0, Math.PI * 2);
           ctx.stroke();
+          // Tiny crisp inner star dot
+          ctx.fillStyle = '#0f172a';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
+          ctx.fill();
         }
 
-        // City label with crisp dark halo slightly below dot (never colliding with offset unit icons)
+        // City label with crisp dark halo slightly below dot
         ctx.font = def.isCapital ? '700 11.5px "Barlow Condensed", sans-serif' : '600 10px "DM Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.lineWidth = 3.2;
         ctx.strokeStyle = 'rgba(7, 18, 30, 0.94)';
-        ctx.strokeText(def.name, pt.x, pt.y + (def.isCapital ? 20 : 17));
+        ctx.strokeText(def.name, pt.x, pt.y + (def.isCapital ? 20 : 16));
         ctx.fillStyle = def.isCapital ? '#f8fafc' : '#e2e8f0';
-        ctx.fillText(def.name, pt.x, pt.y + (def.isCapital ? 20 : 17));
+        ctx.fillText(def.name, pt.x, pt.y + (def.isCapital ? 20 : 16));
       }
 
       // 6. Visual Effects: Sonar rings, Missiles, Shells, Explosions, Smoke, Capture waves
@@ -749,32 +848,74 @@ export function TheaterCanvas({
         }
       }
 
-      // 7. Render units (sea -> land -> air ordering), offset stationary units above city labels & fan stacked forces
-      const stackMap = new Map<string, UnitEntity[]>();
+      // 7. Render units with clean NATO-style faction stacks so flags never tangle
+      const movingUnits: UnitEntity[] = [];
+      const provinceFactionGroups = new Map<string, Map<FactionId, UnitEntity[]>>();
+
       for (const unit of st.units) {
-        if (!unit.toProvinceId && !PROVINCE_MAP[unit.provinceId]?.isSea) {
-          const arr = stackMap.get(unit.provinceId) ?? [];
+        if (unit.toProvinceId || PROVINCE_MAP[unit.provinceId]?.isSea) {
+          movingUnits.push(unit);
+        } else {
+          let fMap = provinceFactionGroups.get(unit.provinceId);
+          if (!fMap) {
+            fMap = new Map<FactionId, UnitEntity[]>();
+            provinceFactionGroups.set(unit.provinceId, fMap);
+          }
+          const arr = fMap.get(unit.owner) ?? [];
           arr.push(unit);
-          stackMap.set(unit.provinceId, arr);
+          fMap.set(unit.owner, arr);
         }
       }
 
-      const unitOffsets = new Map<string, { ox: number; oy: number }>();
-      stackMap.forEach((group) => {
-        const spacing = 22;
-        const startX = -((group.length - 1) * spacing) / 2;
-        group.forEach((u, idx) => {
-          unitOffsets.set(u.id, { ox: startX + idx * spacing, oy: -18 });
+      const priorityOrder: Record<string, number> = {
+        tank: 6,
+        artillery: 5,
+        bomber: 4,
+        fighter: 3,
+        cruiser: 5,
+        submarine: 4,
+        infantry: 1,
+      };
+
+      // Draw stacked stationary units grouped per faction per province
+      provinceFactionGroups.forEach((fMap, provId) => {
+        const provDef = PROVINCE_MAP[provId];
+        if (!provDef) return;
+        const fEntries = Array.from(fMap.entries());
+        const spacing = 30;
+        const startX = -((fEntries.length - 1) * spacing) / 2;
+        fEntries.forEach(([, group], idx) => {
+          const selectedInGroup = group.find((u) => u.id === st.selectedUnitId);
+          const rep =
+            selectedInGroup ??
+            [...group].sort((a, b) => (priorityOrder[b.type] ?? 0) - (priorityOrder[a.type] ?? 0))[0];
+          const totalHp = group.reduce((sum, u) => sum + u.hp, 0);
+          const totalMax = group.reduce((sum, u) => sum + u.maxHp, 0);
+          const repProj = project(rep.lat, rep.lng);
+          const provProj = project(provDef.lat, provDef.lng);
+          // Anchor stack cleanly centered directly above city node
+          const ox = provProj.x - repProj.x + startX + idx * spacing;
+          const oy = provProj.y - repProj.y - 19;
+          drawUnitIcon(
+            ctx,
+            rep,
+            Boolean(selectedInGroup),
+            t,
+            ox,
+            oy,
+            group.length,
+            totalMax > 0 ? Math.max(0, Math.min(1, totalHp / totalMax)) : 1
+          );
         });
       });
 
-      const sortedUnits = [...st.units].sort((a, b) => {
+      // Draw moving units and naval units individually (sea -> land -> air)
+      const sortedMoving = [...movingUnits].sort((a, b) => {
         const order = { sea: 0, land: 1, air: 2 };
         return order[UNIT_DEFS[a.type].domain] - order[UNIT_DEFS[b.type].domain];
       });
-      for (const unit of sortedUnits) {
-        const off = unitOffsets.get(unit.id);
-        drawUnitIcon(ctx, unit, unit.id === st.selectedUnitId, t, off?.ox ?? 0, off?.oy ?? 0);
+      for (const unit of sortedMoving) {
+        drawUnitIcon(ctx, unit, unit.id === st.selectedUnitId, t, 0, 0, 1);
       }
 
       ctx.restore();

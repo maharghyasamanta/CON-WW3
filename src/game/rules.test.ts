@@ -1,12 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInitialGameState, issueMoveOrder, startRecruiting, startResearch, stepSimulation } from './engine';
+import {
+  createInitialGameState,
+  issueMoveOrder,
+  issueStackMoveOrder,
+  setDiplomacy,
+  startRecruiting,
+  startResearch,
+  stepSimulation,
+} from './engine';
 import {
   canAfford,
   computeAttackDamage,
   cosineSimilarity,
   evaluateGameOutcome,
+  findBestCombatTarget,
   findRoute,
+  getCoalitionVictoryPoints,
+  getGlobalRankings,
+  getNationIncomePerHour,
+  getRangedTargetProvinces,
   getVictoryPoints,
   isHostile,
 } from './rules';
@@ -115,4 +128,58 @@ test('AI produces valid actions without throwing', () => {
 test('cosineSimilarity computes exact normalized similarity', () => {
   assert.equal(Math.round(cosineSimilarity([1, 0, 0], [1, 0, 0]) * 100), 100);
   assert.equal(Math.round(cosineSimilarity([1, 0], [0, 1]) * 100), 0);
+});
+
+test('artillery detects adjacent hostile units for ranged bombardment', () => {
+  const state = createInitialGameState('usa', 'Test');
+  const arty = state.units.find((u) => u.owner === 'usa' && u.type === 'artillery')!;
+  assert.ok(arty, 'USA starting artillery should exist');
+  const rangeProvs = getRangedTargetProvinces(arty);
+  assert.ok(rangeProvs.includes('mexico'), 'US Central artillery should reach adjacent Mexico');
+  assert.ok(!rangeProvs.includes('brazil'), 'Artillery should not reach distant Brazil');
+  const target = findBestCombatTarget(arty, state);
+  assert.ok(target && target.owner === 'crimson', 'Artillery should lock onto Crimson unit in Mexico');
+});
+
+test('fighter gains strong air superiority bonus against bomber', () => {
+  const state = createInitialGameState('usa', 'Test');
+  const fighter = state.units.find((u) => u.owner === 'usa' && u.type === 'fighter')!;
+  const bomber = state.units.find((u) => u.owner === 'crimson' && u.type === 'bomber')!;
+  const inf = state.units.find((u) => u.owner === 'crimson' && u.type === 'infantry')!;
+  assert.ok(fighter && bomber && inf);
+  const dmgBomber = computeAttackDamage(fighter, bomber, state.nations.usa, state.nations.crimson, undefined);
+  const dmgInf = computeAttackDamage(fighter, inf, state.nations.usa, state.nations.crimson, undefined);
+  assert.ok(dmgBomber > dmgInf, `Fighter should deal more damage to bomber (${dmgBomber}) than infantry (${dmgInf})`);
+});
+
+test('stack move order dispatches all friendly stationary units in province', () => {
+  const state = createInitialGameState('usa', 'Test');
+  const stationaryBefore = state.units.filter(
+    (u) => u.owner === 'usa' && u.provinceId === 'us_east' && !u.toProvinceId
+  );
+  assert.ok(stationaryBefore.length >= 2, 'US East should start with a multi-unit stack');
+  const res = issueStackMoveOrder(state, 'us_east', 'usa', 'us_central');
+  assert.equal(res.ok, true);
+  assert.equal(res.moved, stationaryBefore.length);
+  for (const u of stationaryBefore) {
+    assert.equal(u.toProvinceId, 'us_central');
+  }
+});
+
+test('global rankings, income rates, and coalition VP compute accurately', () => {
+  const state = createInitialGameState('usa', 'Test');
+  const inc = getNationIncomePerHour(state, 'usa');
+  assert.ok(inc.funds > 0 && inc.supplies > 0 && inc.fuel > 0, 'USA hourly income must be positive');
+
+  const rankings = getGlobalRankings(state);
+  assert.equal(rankings.length, 4);
+  assert.ok(rankings[0].vp >= rankings[1].vp, 'Rankings must be sorted descending by VP');
+
+  const soloVp = getVictoryPoints(state, 'usa');
+  state.nations.usa.relations.pacific = 50;
+  state.nations.pacific.relations.usa = 50;
+  const allyRes = setDiplomacy(state, 'usa', 'pacific', 'coalition');
+  assert.equal(allyRes.ok, true);
+  const coalitionVp = getCoalitionVictoryPoints(state, 'usa');
+  assert.ok(coalitionVp > soloVp, 'Coalition VP must include allied nation VP');
 });

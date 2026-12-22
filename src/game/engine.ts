@@ -18,6 +18,7 @@ import {
   computeHeading,
   deductCost,
   evaluateGameOutcome,
+  findBestCombatTarget,
   findRoute,
   getBuildingCost,
   getProvinceCount,
@@ -239,6 +240,8 @@ export function createInitialGameState(
   // Seed starting global forces inspired by WW3 flashpoints
   // Atlantic Coalition (USA)
   spawnUnit(state, 'usa', 'tank', 'us_east');
+  spawnUnit(state, 'usa', 'fighter', 'us_east');
+  spawnUnit(state, 'usa', 'artillery', 'us_central');
   spawnUnit(state, 'usa', 'infantry', 'us_west');
   spawnUnit(state, 'usa', 'infantry', 'us_central');
   spawnUnit(state, 'usa', 'bomber', 'us_east');
@@ -250,13 +253,16 @@ export function createInitialGameState(
   // Crimson Directorate
   spawnUnit(state, 'crimson', 'tank', 'mexico');
   spawnUnit(state, 'crimson', 'infantry', 'mexico');
-  spawnUnit(state, 'crimson', 'bomber', 'mexico');
+  spawnUnit(state, 'crimson', 'artillery', 'colombia');
   spawnUnit(state, 'crimson', 'infantry', 'colombia');
   spawnUnit(state, 'crimson', 'tank', 'brazil');
+  spawnUnit(state, 'crimson', 'bomber', 'brazil');
   spawnUnit(state, 'crimson', 'cruiser', 'south_atlantic');
 
   // Eurasian Pact
   spawnUnit(state, 'eurasia', 'tank', 'moscow');
+  spawnUnit(state, 'eurasia', 'fighter', 'moscow');
+  spawnUnit(state, 'eurasia', 'artillery', 'poland');
   spawnUnit(state, 'eurasia', 'infantry', 'poland');
   spawnUnit(state, 'eurasia', 'tank', 'ukraine');
   spawnUnit(state, 'eurasia', 'bomber', 'moscow');
@@ -264,7 +270,9 @@ export function createInitialGameState(
 
   // Pacific Accord
   spawnUnit(state, 'pacific', 'infantry', 'china_east');
+  spawnUnit(state, 'pacific', 'fighter', 'china_east');
   spawnUnit(state, 'pacific', 'tank', 'china_west');
+  spawnUnit(state, 'pacific', 'artillery', 'china_west');
   spawnUnit(state, 'pacific', 'bomber', 'china_east');
   spawnUnit(state, 'pacific', 'cruiser', 'philippine_sea');
   spawnUnit(state, 'pacific', 'submarine', 'philippine_sea');
@@ -387,6 +395,30 @@ export function issueMoveOrder(
     unit.moveProgress = 0;
   }
   return { ok: true, message: `Ordered to ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}` };
+}
+
+export function issueStackMoveOrder(
+  state: GameState,
+  sourceProvinceId: string,
+  factionId: FactionId,
+  targetProvinceId: string
+): { ok: boolean; message: string; moved: number } {
+  const stackUnits = state.units.filter(
+    (u) => u.owner === factionId && u.provinceId === sourceProvinceId && !u.toProvinceId
+  );
+  let moved = 0;
+  for (const u of stackUnits) {
+    const res = issueMoveOrder(state, u.id, targetProvinceId);
+    if (res.ok) moved += 1;
+  }
+  if (moved === 0) {
+    return { ok: false, message: 'No units could reach target', moved: 0 };
+  }
+  return {
+    ok: true,
+    message: `Dispatched ${moved} unit${moved === 1 ? '' : 's'} to ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}`,
+    moved,
+  };
 }
 
 export function startResearch(
@@ -524,6 +556,15 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
       nation.resources.rare += inc.rare;
     }
 
+    // Friendly garrison repair & unit regeneration when stationed on friendly territory
+    for (const unit of state.units) {
+      if (unit.hp >= unit.maxHp) continue;
+      const pState = state.provinces[unit.provinceId];
+      if (!pState || pState.owner !== unit.owner || pState.underAttackTimer > 0) continue;
+      const bonus = pState.buildings.fort > 0 ? 1.5 : 0;
+      unit.hp = Math.min(unit.maxHp, unit.hp + 2.5 + bonus);
+    }
+
     // Periodic sonar pings from submarines
     for (const unit of state.units) {
       if (unit.type === 'submarine' && Math.random() < 0.25) {
@@ -656,39 +697,41 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
       }
     }
 
-    // Combat check: enemy units in same province
+    // Combat check: melee same province OR ranged bombardment (artillery, bombers, cruisers)
     if (unit.attackCooldown <= 0) {
-      const target = state.units.find(
-        (other) =>
-          other.id !== unit.id &&
-          other.hp > 0 &&
-          other.provinceId === unit.provinceId &&
-          isHostile(state, unit.owner, other.owner)
-      );
+      const target = findBestCombatTarget(unit, state);
       if (target) {
-        const dmg = computeAttackDamage(
+        const isRangedShot = target.provinceId !== unit.provinceId;
+        const dmgBase = computeAttackDamage(
           unit,
           target,
           state.nations[unit.owner],
           state.nations[target.owner],
           state.provinces[target.provinceId]
         );
+        const dmg = isRangedShot ? Math.max(4, Math.round(dmgBase * 0.65)) : dmgBase;
         target.hp -= dmg;
         target.hitFlash = 1;
-        unit.attackCooldown = 1.35;
+        unit.attackCooldown = isRangedShot ? 2.4 : 1.35;
         unit.heading = computeHeading(unit.lat, unit.lng, target.lat, target.lng);
         const provState = state.provinces[target.provinceId];
         if (provState) provState.underAttackTimer = 4.0;
 
         pushEffect(state, {
-          kind: unit.type === 'bomber' || unit.type === 'cruiser' ? 'missile' : 'shell',
+          kind:
+            unit.type === 'bomber' ||
+            unit.type === 'cruiser' ||
+            unit.type === 'artillery' ||
+            isRangedShot
+              ? 'missile'
+              : 'shell',
           lat: unit.lat,
           lng: unit.lng,
           targetLat: target.lat,
           targetLng: target.lng,
-          life: 0.36,
+          life: isRangedShot ? 0.58 : 0.36,
           radius: 4,
-          color: '#fb923c',
+          color: unit.type === 'artillery' ? '#fde047' : '#fb923c',
         });
         pushEffect(state, {
           kind: 'explosion',

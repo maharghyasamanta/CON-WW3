@@ -1,6 +1,7 @@
 import {
   BUILDING_DEFS,
   FACTION_DEFS,
+  PLAYABLE_FACTIONS,
   PROVINCE_MAP,
   TECH_NODES,
   UNIT_DEFS,
@@ -10,6 +11,7 @@ import {
   Domain,
   FactionId,
   GameState,
+  GlobalRankingEntry,
   NationState,
   ProvinceDef,
   ProvinceState,
@@ -118,6 +120,37 @@ export function getVictoryPoints(state: GameState, factionId: FactionId): number
     }
   }
   return vp;
+}
+
+export function getCoalitionVictoryPoints(state: GameState, factionId: FactionId): number {
+  const nation = state.nations[factionId];
+  let total = getVictoryPoints(state, factionId);
+  if (!nation) return total;
+  for (const other of PLAYABLE_FACTIONS) {
+    if (other === factionId) continue;
+    if (nation.diplomacy[other] === 'coalition') {
+      total += getVictoryPoints(state, other);
+    }
+  }
+  return total;
+}
+
+export function getGlobalRankings(state: GameState): GlobalRankingEntry[] {
+  const playerNation = state.nations[state.playerFaction];
+  return PLAYABLE_FACTIONS.map((fid) => {
+    const nation = state.nations[fid];
+    return {
+      factionId: fid,
+      vp: getVictoryPoints(state, fid),
+      coalitionVp: getCoalitionVictoryPoints(state, fid),
+      provinces: getProvinceCount(state, fid),
+      units: state.units.filter((u) => u.owner === fid && u.hp > 0).length,
+      destroyed: nation?.unitsDestroyed ?? 0,
+      lost: nation?.unitsLost ?? 0,
+      techs: nation?.tech.unlocked.length ?? 0,
+      statusVsPlayer: fid === state.playerFaction ? 'coalition' : playerNation?.diplomacy[fid] ?? 'peace',
+    };
+  }).sort((a, b) => b.vp - a.vp || b.provinces - a.provinces);
 }
 
 export function getProvinceCount(state: GameState, factionId: FactionId): number {
@@ -251,6 +284,49 @@ export function canCaptureProvince(unit: UnitEntity, pState: ProvinceState, stat
   if (uDef.domain !== 'land') return false; // only land units occupy provinces!
   if (pState.owner === 'neutral') return true;
   return isHostile(state, unit.owner, pState.owner);
+}
+
+export function getRangedTargetProvinces(unit: UnitEntity): string[] {
+  const def = UNIT_DEFS[unit.type];
+  if (!def.range || def.range <= 0) return [];
+  const prov = PROVINCE_MAP[unit.provinceId];
+  if (!prov) return [];
+  if (def.domain === 'sea') {
+    const out = new Set<string>([...prov.neighbors, ...(prov.seaNeighbors ?? [])]);
+    return Array.from(out);
+  }
+  if (def.domain === 'air') {
+    const out = new Set<string>([...prov.neighbors, ...(prov.seaNeighbors ?? [])]);
+    return Array.from(out);
+  }
+  // Land artillery fires into adjacent land/coastal provinces
+  return prov.neighbors.filter((id) => PROVINCE_MAP[id] && !PROVINCE_MAP[id].isSea);
+}
+
+export function findBestCombatTarget(unit: UnitEntity, state: GameState): UnitEntity | null {
+  // Always prioritize hostile units in the exact same province first
+  const local = state.units.find(
+    (other) =>
+      other.id !== unit.id &&
+      other.hp > 0 &&
+      other.provinceId === unit.provinceId &&
+      isHostile(state, unit.owner, other.owner)
+  );
+  if (local) return local;
+
+  // Ranged bombardment (artillery, bombers, cruisers)
+  const rangedProvs = getRangedTargetProvinces(unit);
+  if (rangedProvs.length === 0) return null;
+  const rangedSet = new Set(rangedProvs);
+  return (
+    state.units.find(
+      (other) =>
+        other.id !== unit.id &&
+        other.hp > 0 &&
+        rangedSet.has(other.provinceId) &&
+        isHostile(state, unit.owner, other.owner)
+    ) ?? null
+  );
 }
 
 export function getDominantFactionLabel(factionId: FactionId): string {

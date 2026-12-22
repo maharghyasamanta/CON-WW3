@@ -80,10 +80,10 @@ export function computeAiActions(state: GameState, factionId: FactionId, rng = M
       const prov = candidateProvs[Math.floor(rng() * candidateProvs.length)];
       const preference: UnitType[] =
         doctrine === 'naval'
-          ? ['submarine', 'cruiser', 'bomber', 'tank', 'infantry']
+          ? ['submarine', 'cruiser', 'fighter', 'bomber', 'artillery', 'tank', 'infantry']
           : doctrine === 'fortified'
-            ? ['tank', 'infantry', 'bomber', 'cruiser']
-            : ['tank', 'infantry', 'bomber', 'submarine'];
+            ? ['artillery', 'tank', 'fighter', 'infantry', 'bomber', 'cruiser']
+            : ['tank', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine'];
 
       for (const uType of preference) {
         if (canRecruitUnit(uType, prov, nation).ok) {

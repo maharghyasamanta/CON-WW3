@@ -6,16 +6,17 @@ import {
   Handshake,
   Map as MapIcon,
   Menu,
+  Newspaper,
   Pause,
   RotateCcw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { FACTION_DEFS } from '../game/mapData';
-import { getVictoryPoints } from '../game/rules';
+import { getCoalitionVictoryPoints, getNationIncomePerHour, getVictoryPoints } from '../game/rules';
 import { GameState } from '../game/types';
 
-export type ActiveDrawer = 'none' | 'research' | 'diplomacy' | 'intel';
+export type ActiveDrawer = 'none' | 'news' | 'research' | 'diplomacy' | 'intel';
 export type MapMode = 'canvas' | 'satellite';
 
 interface HudOverlayProps {
@@ -48,7 +49,11 @@ export function HudOverlay({
   const nation = gameState.nations[gameState.playerFaction];
   const fDef = FACTION_DEFS[gameState.playerFaction];
   const vp = getVictoryPoints(gameState, gameState.playerFaction);
+  const coalitionVp = getCoalitionVictoryPoints(gameState, gameState.playerFaction);
+  const income = getNationIncomePerHour(gameState, gameState.playerFaction);
+  const vpPct = Math.min(100, Math.round((vp / Math.max(1, gameState.vpTarget)) * 100));
   const latestEvent = gameState.events[0];
+  const researchRemaining = nation.tech.activeId ? Math.ceil(nation.tech.remainingSec) : null;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
@@ -75,41 +80,66 @@ export function HudOverlay({
           </div>
 
           <div className="flex items-center gap-3 text-xs tabular-nums">
-            <div className="leading-tight">
-              <span className="block text-[10px] font-medium text-slate-400">VP</span>
-              <span className="font-mono-nums font-bold text-amber-300">
-                {vp}/{gameState.vpTarget}
-              </span>
+            <div className="min-w-[68px] leading-tight">
+              <div className="flex items-baseline justify-between gap-1.5">
+                <span className="text-[10px] font-medium text-slate-400">VP</span>
+                <span className="font-mono-nums font-bold text-amber-300">
+                  {vp}/{gameState.vpTarget}
+                </span>
+              </div>
+              <div className="mt-0.5 h-1 w-full overflow-hidden rounded bg-slate-800">
+                <div className="h-full bg-amber-400" style={{ width: `${vpPct}%` }} />
+              </div>
+              {coalitionVp > vp && (
+                <div className="font-mono-nums text-[9px] text-emerald-300">
+                  Coal. {coalitionVp}
+                </div>
+              )}
             </div>
             <div className="leading-tight">
               <span className="block text-[10px] font-medium text-slate-400">Funds</span>
-              <span className="font-mono-nums font-semibold text-emerald-300">
-                {Math.floor(nation.resources.funds)}
-              </span>
+              <div className="flex items-baseline gap-1 font-mono-nums">
+                <span className="font-semibold text-emerald-300">
+                  {Math.floor(nation.resources.funds)}
+                </span>
+                <span className="text-[9px] text-emerald-400/80">+{Math.round(income.funds)}</span>
+              </div>
             </div>
             <div className="leading-tight">
               <span className="block text-[10px] font-medium text-slate-400">Supplies</span>
-              <span className="font-mono-nums font-semibold text-slate-100">
-                {Math.floor(nation.resources.supplies)}
-              </span>
+              <div className="flex items-baseline gap-1 font-mono-nums">
+                <span className="font-semibold text-slate-100">
+                  {Math.floor(nation.resources.supplies)}
+                </span>
+                <span className="text-[9px] text-slate-400">+{Math.round(income.supplies)}</span>
+              </div>
             </div>
             <div className="leading-tight">
               <span className="block text-[10px] font-medium text-slate-400">Fuel</span>
-              <span className="font-mono-nums font-semibold text-sky-300">
-                {Math.floor(nation.resources.fuel)}
-              </span>
+              <div className="flex items-baseline gap-1 font-mono-nums">
+                <span className="font-semibold text-sky-300">
+                  {Math.floor(nation.resources.fuel)}
+                </span>
+                <span className="text-[9px] text-sky-400/80">+{Math.round(income.fuel)}</span>
+              </div>
             </div>
             <div className="hidden sm:block leading-tight">
               <span className="block text-[10px] font-medium text-slate-400">Manpower</span>
-              <span className="font-mono-nums font-semibold text-slate-100">
-                {Math.floor(nation.resources.manpower)}
-              </span>
+              <div className="flex items-baseline gap-1 font-mono-nums">
+                <span className="font-semibold text-slate-100">
+                  {Math.floor(nation.resources.manpower)}
+                </span>
+                <span className="text-[9px] text-slate-400">+{Math.round(income.manpower)}</span>
+              </div>
             </div>
             <div className="hidden sm:block leading-tight">
               <span className="block text-[10px] font-medium text-slate-400">Rare</span>
-              <span className="font-mono-nums font-semibold text-amber-200">
-                {Math.floor(nation.resources.rare)}
-              </span>
+              <div className="flex items-baseline gap-1 font-mono-nums">
+                <span className="font-semibold text-amber-200">
+                  {Math.floor(nation.resources.rare)}
+                </span>
+                <span className="text-[9px] text-amber-300/80">+{Math.round(income.rare)}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -257,6 +287,18 @@ export function HudOverlay({
         >
           <button
             type="button"
+            onClick={() => onToggleDrawer('news')}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              activeDrawer === 'news'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-200 hover:bg-slate-700/70'
+            }`}
+          >
+            <Newspaper className="h-3.5 w-3.5" />
+            <span>News</span>
+          </button>
+          <button
+            type="button"
             onClick={() => onToggleDrawer('research')}
             className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               activeDrawer === 'research'
@@ -265,7 +307,7 @@ export function HudOverlay({
             }`}
           >
             <FlaskConical className="h-3.5 w-3.5" />
-            <span>Research</span>
+            <span>{researchRemaining !== null ? `Research · ${researchRemaining}s` : 'Research'}</span>
           </button>
           <button
             type="button"

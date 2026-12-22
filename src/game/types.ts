@@ -2,7 +2,7 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type FactionId = 'usa' | 'crimson' | 'eurasia' | 'pacific' | 'neutral';
 
-export type UnitType = 'infantry' | 'tank' | 'bomber' | 'cruiser' | 'submarine';
+export type UnitType = 'infantry' | 'tank' | 'artillery' | 'fighter' | 'bomber' | 'cruiser' | 'submarine';
 
 export type Domain = 'land' | 'sea' | 'air';
 
@@ -85,6 +85,7 @@ export interface UnitDef {
   attack: number;
   defense: number;
   speed: number; // normalized map distance / sec
+  range?: number; // 0/undefined = melee same province, 1 = bombard adjacent provinces
   role: string;
   bonusVs: Partial<Record<UnitType, number>>; // multiplier bonus
   requiresBuilding?: { type: BuildingType; level: number };
@@ -205,6 +206,18 @@ export interface GameState {
   trauma: number; // camera shake trauma 0..1
   endSnapshot: CampaignStats | null;
   nextEntitySeq: number;
+}
+
+export interface GlobalRankingEntry {
+  factionId: FactionId;
+  vp: number;
+  coalitionVp: number;
+  provinces: number;
+  units: number;
+  destroyed: number;
+  lost: number;
+  techs: number;
+  statusVsPlayer: DiplomaticStatus;
 }
 
 export interface IntelCorpusEntry {

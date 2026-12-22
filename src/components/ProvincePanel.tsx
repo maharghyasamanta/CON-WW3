@@ -26,6 +26,7 @@ interface ProvincePanelProps {
   onBuild: (provinceId: string, buildingType: BuildingType) => void;
   onSelectUnit: (unitId: string) => void;
   onOrderMove: (unitId: string, targetProvinceId: string) => void;
+  onOrderStackMove: (sourceProvinceId: string, targetProvinceId: string) => void;
   onClose: () => void;
 }
 
@@ -35,6 +36,7 @@ export function ProvincePanel({
   onBuild,
   onSelectUnit,
   onOrderMove,
+  onOrderStackMove,
   onClose,
 }: ProvincePanelProps) {
   const selectedUnit = gameState.selectedUnitId
@@ -51,17 +53,24 @@ export function ProvincePanel({
   const playerNation = gameState.nations[gameState.playerFaction];
   const isOwned = pState.owner === gameState.playerFaction;
   const unitsHere = gameState.units.filter((u) => u.provinceId === provId);
+  const friendlyStationaryHere = unitsHere.filter(
+    (u) => u.owner === gameState.playerFaction && !u.toProvinceId
+  );
   const neighbors = selectedUnit
     ? getNeighborsForDomain(
         selectedUnit.toProvinceId ?? selectedUnit.provinceId,
         UNIT_DEFS[selectedUnit.type].domain
       )
     : [];
+  const stackNeighbors =
+    !selectedUnit && friendlyStationaryHere.length > 1
+      ? getNeighborsForDomain(provId, 'land').slice(0, 5)
+      : [];
 
   return (
     <aside
       aria-label={selectedUnit ? 'Selected Unit Command' : 'Selected Province Command'}
-      className="pointer-events-auto fixed bottom-14 left-2.5 z-20 w-[calc(100vw-20px)] max-w-[300px] max-h-[46vh] overflow-y-auto theater-scroll rounded-lg border border-sky-200/30 p-3 shadow-2xl sm:bottom-2.5 sm:max-h-[58vh]"
+      className="pointer-events-auto fixed bottom-14 left-2.5 z-20 w-[calc(100vw-20px)] max-w-[272px] max-h-[42vh] overflow-y-auto theater-scroll rounded-lg border border-sky-200/30 p-3 shadow-2xl sm:bottom-2.5 sm:max-h-[44vh]"
       style={{ backgroundColor: 'rgba(11, 24, 36, 0.94)' }}
     >
       {/* Header */}
@@ -112,12 +121,15 @@ export function ProvincePanel({
             )}
             <div className="min-w-0 flex-1 text-xs">
               <div className="font-semibold text-sky-200">{UNIT_DEFS[selectedUnit.type].role}</div>
-              <div className="mt-1 flex items-center gap-3 font-mono-nums text-[11px] text-slate-300">
+              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-nums text-[11px] text-slate-300">
                 <span>
                   HP {Math.max(0, Math.round(selectedUnit.hp))}/{selectedUnit.maxHp}
                 </span>
                 <span>ATK {UNIT_DEFS[selectedUnit.type].attack}</span>
                 <span>DEF {UNIT_DEFS[selectedUnit.type].defense}</span>
+                {UNIT_DEFS[selectedUnit.type].range ? (
+                  <span className="text-amber-300">RNG {UNIT_DEFS[selectedUnit.type].range}</span>
+                ) : null}
               </div>
               {selectedUnit.toProvinceId && (
                 <div className="mt-1 text-[11px] text-amber-300">
@@ -180,6 +192,30 @@ export function ProvincePanel({
               </button>
             ))}
           </div>
+          {stackNeighbors.length > 0 && (
+            <div className="mt-2">
+              <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold text-sky-300">
+                <Crosshair className="h-3 w-3" />
+                March Stack ({friendlyStationaryHere.length})
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {stackNeighbors.map((nid) => {
+                  const nd = PROVINCE_MAP[nid];
+                  if (!nd) return null;
+                  return (
+                    <button
+                      key={nid}
+                      type="button"
+                      onClick={() => onOrderStackMove(provId, nid)}
+                      className="rounded border border-sky-400/40 bg-sky-950/40 px-2 py-0.5 text-[10px] font-medium text-sky-100 hover:border-sky-300 hover:bg-sky-500/25 cursor-pointer whitespace-nowrap"
+                    >
+                      {nd.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -190,19 +226,33 @@ export function ProvincePanel({
           {pState.productionQueue.length > 0 && (
             <div className="rounded border border-sky-400/30 bg-sky-950/35 px-2.5 py-2 text-[11px]">
               <div className="font-semibold text-sky-200">Production Queue</div>
-              {pState.productionQueue.map((item) => {
+              {pState.productionQueue.map((item, idx) => {
                 const label =
                   item.kind === 'unit' && item.unitType
                     ? UNIT_DEFS[item.unitType].name
                     : item.buildingType
                       ? BUILDING_DEFS[item.buildingType].name
                       : 'Item';
+                const pct =
+                  idx === 0
+                    ? Math.min(
+                        100,
+                        Math.round((1 - item.remainingSec / Math.max(1, item.totalSec)) * 100)
+                      )
+                    : 0;
                 return (
-                  <div key={item.id} className="mt-1 flex items-center justify-between text-slate-200">
-                    <span className="truncate">{label}</span>
-                    <span className="font-mono-nums text-sky-300">
-                      {Math.ceil(item.remainingSec)}s
-                    </span>
+                  <div key={item.id} className="mt-1">
+                    <div className="flex items-center justify-between text-slate-200">
+                      <span className="truncate">{label}</span>
+                      <span className="font-mono-nums text-sky-300">
+                        {Math.ceil(item.remainingSec)}s
+                      </span>
+                    </div>
+                    {idx === 0 && (
+                      <div className="mt-1 h-1 w-full overflow-hidden rounded bg-slate-800">
+                        <div className="h-full bg-sky-400" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -216,27 +266,66 @@ export function ProvincePanel({
               {UNIT_LIST.map((uType) => {
                 const uDef = UNIT_DEFS[uType];
                 const check = canRecruitUnit(uType, pState, playerNation);
+                const costParts: Array<{ txt: string; short: boolean }> = [];
+                if (uDef.cost.funds)
+                  costParts.push({
+                    txt: `$${uDef.cost.funds}`,
+                    short: playerNation.resources.funds < uDef.cost.funds,
+                  });
+                if (uDef.cost.supplies)
+                  costParts.push({
+                    txt: `${uDef.cost.supplies}S`,
+                    short: playerNation.resources.supplies < uDef.cost.supplies,
+                  });
+                if (uDef.cost.fuel)
+                  costParts.push({
+                    txt: `${uDef.cost.fuel}F`,
+                    short: playerNation.resources.fuel < uDef.cost.fuel,
+                  });
+                if (uDef.cost.rare)
+                  costParts.push({
+                    txt: `${uDef.cost.rare}R`,
+                    short: playerNation.resources.rare < uDef.cost.rare,
+                  });
+                if (uDef.cost.manpower)
+                  costParts.push({
+                    txt: `${uDef.cost.manpower}M`,
+                    short: playerNation.resources.manpower < uDef.cost.manpower,
+                  });
+
                 return (
                   <button
                     key={uType}
                     type="button"
                     disabled={!check.ok}
                     onClick={() => onRecruit(def.id, uType)}
-                    className={`flex w-full items-center justify-between rounded border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                    className={`w-full rounded border px-2 py-1.5 text-left text-xs transition-colors ${
                       check.ok
                         ? 'border-slate-600/70 bg-slate-800/80 text-white hover:border-sky-400 hover:bg-sky-500/15 cursor-pointer'
                         : 'border-slate-800 bg-slate-900/50 text-slate-500 cursor-not-allowed'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="font-semibold leading-tight">{uDef.name}</div>
-                      <div className="truncate text-[10px] text-slate-400">
-                        {check.ok ? uDef.role : check.reason}
-                      </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-semibold leading-tight">{uDef.name}</span>
+                      {uDef.range ? (
+                        <span className="shrink-0 font-mono-nums text-[9px] text-amber-300">
+                          RNG {uDef.range}
+                        </span>
+                      ) : null}
                     </div>
-                    <span className="font-mono-nums ml-2 shrink-0 text-[11px] text-emerald-300">
-                      ${uDef.cost.funds}
-                    </span>
+                    <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                      {check.ok ? uDef.role : check.reason}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap gap-x-1.5 font-mono-nums text-[9px]">
+                      {costParts.map((c, idx) => (
+                        <span
+                          key={idx}
+                          className={c.short ? 'text-red-400' : 'text-emerald-300/90'}
+                        >
+                          {c.txt}
+                        </span>
+                      ))}
+                    </div>
                   </button>
                 );
               })}

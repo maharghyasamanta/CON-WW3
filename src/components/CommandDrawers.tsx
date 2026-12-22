@@ -5,6 +5,7 @@ import {
   Globe,
   Handshake,
   Loader2,
+  Newspaper,
   Radio,
   Search,
   Send,
@@ -19,7 +20,7 @@ import {
   PROVINCE_MAP,
   TECH_NODES,
 } from '../game/mapData';
-import { getVictoryPoints } from '../game/rules';
+import { getGlobalRankings, getVictoryPoints } from '../game/rules';
 import { startGenieWorld, GenieWorldHandle } from '../game/genieClient';
 import { DiplomaticStatus, FactionId, GameState } from '../game/types';
 import { ActiveDrawer } from './HudOverlay';
@@ -278,11 +279,13 @@ export function CommandDrawers({
   return (
     <aside
       aria-label={
-        activeDrawer === 'research'
-          ? 'Research Tree'
-          : activeDrawer === 'diplomacy'
-            ? 'Diplomacy'
-            : 'Intelligence and AI Command'
+        activeDrawer === 'news'
+          ? 'Global News and Rankings'
+          : activeDrawer === 'research'
+            ? 'Research Tree'
+            : activeDrawer === 'diplomacy'
+              ? 'Diplomacy'
+              : 'Intelligence and AI Command'
       }
       className="pointer-events-auto fixed right-2.5 top-16 bottom-14 z-30 flex w-[calc(100vw-20px)] max-w-[400px] flex-col overflow-hidden rounded-lg border border-sky-200/30 shadow-2xl"
       style={{ backgroundColor: 'rgba(11, 24, 36, 0.96)' }}
@@ -290,15 +293,18 @@ export function CommandDrawers({
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-700/80 px-4 py-3">
         <div className="flex items-center gap-2">
+          {activeDrawer === 'news' && <Newspaper className="h-4 w-4 text-amber-300" />}
           {activeDrawer === 'research' && <FlaskConical className="h-4 w-4 text-sky-400" />}
           {activeDrawer === 'diplomacy' && <Handshake className="h-4 w-4 text-amber-400" />}
           {activeDrawer === 'intel' && <Brain className="h-4 w-4 text-emerald-400" />}
           <h2 className="font-display text-lg font-bold tracking-wide text-white">
-            {activeDrawer === 'research'
-              ? 'Military Research'
-              : activeDrawer === 'diplomacy'
-                ? 'Foreign Diplomacy'
-                : 'Intel & Command AI'}
+            {activeDrawer === 'news'
+              ? 'Theater Wire & Rankings'
+              : activeDrawer === 'research'
+                ? 'Military Research'
+                : activeDrawer === 'diplomacy'
+                  ? 'Foreign Diplomacy'
+                  : 'Intel & Command AI'}
           </h2>
         </div>
         <button
@@ -313,6 +319,125 @@ export function CommandDrawers({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto theater-scroll p-4 text-xs">
+        {/* GLOBAL NEWS & RANKINGS DRAWER */}
+        {activeDrawer === 'news' && (
+          <div className="space-y-4">
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="font-display text-sm font-bold tracking-wide text-white">
+                  Global Power Standings
+                </h3>
+                <span className="font-mono-nums text-[10px] text-slate-400">
+                  Target {gameState.vpTarget} VP
+                </span>
+              </div>
+              <div className="overflow-hidden rounded-md border border-slate-700/80 bg-slate-900/55">
+                <table className="w-full text-left text-[11px] tabular-nums">
+                  <thead className="border-b border-slate-700/80 text-[10px] text-slate-400">
+                    <tr>
+                      <th className="px-2.5 py-1.5 font-medium">Nation</th>
+                      <th className="px-2 py-1.5 font-medium text-right">VP</th>
+                      <th className="px-2 py-1.5 font-medium text-right">City</th>
+                      <th className="px-2 py-1.5 font-medium text-right">Unit</th>
+                      <th className="px-2 py-1.5 font-medium text-right">K/L</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {getGlobalRankings(gameState).map((row, idx) => {
+                      const fDef = FACTION_DEFS[row.factionId];
+                      const isPlayer = row.factionId === gameState.playerFaction;
+                      return (
+                        <tr
+                          key={row.factionId}
+                          className={isPlayer ? 'bg-sky-950/35' : ''}
+                        >
+                          <td className="px-2.5 py-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono-nums text-[10px] text-slate-500">
+                                {idx + 1}
+                              </span>
+                              <span
+                                className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
+                                style={{ backgroundColor: fDef.color }}
+                              />
+                              <span className="font-semibold text-white truncate max-w-[118px]">
+                                {fDef.shortName}
+                              </span>
+                              {!isPlayer && (
+                                <span
+                                  className={`text-[9px] uppercase ${
+                                    row.statusVsPlayer === 'war'
+                                      ? 'text-red-400'
+                                      : row.statusVsPlayer === 'coalition'
+                                        ? 'text-emerald-400'
+                                        : 'text-slate-400'
+                                  }`}
+                                >
+                                  {row.statusVsPlayer}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono-nums font-bold text-amber-300">
+                            {row.vp}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono-nums text-slate-200">
+                            {row.provinces}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono-nums text-slate-200">
+                            {row.units}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono-nums text-slate-400">
+                            {row.destroyed}/{row.lost}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <h3 className="mb-2 font-display text-sm font-bold tracking-wide text-white">
+                Theater Dispatches
+              </h3>
+              <div className="space-y-1.5">
+                {gameState.events.length === 0 ? (
+                  <p className="text-[11px] text-slate-400">No dispatches logged yet.</p>
+                ) : (
+                  gameState.events.map((ev) => (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      disabled={!ev.provinceId}
+                      onClick={() => {
+                        if (ev.provinceId) onFocusProvince(ev.provinceId);
+                      }}
+                      className={`w-full rounded border px-2.5 py-2 text-left text-[11px] leading-snug transition-colors ${
+                        ev.tone === 'alert' || ev.tone === 'combat'
+                          ? 'border-red-500/35 bg-red-950/20 text-slate-100'
+                          : ev.tone === 'capture'
+                            ? 'border-amber-400/35 bg-amber-950/20 text-slate-100'
+                            : ev.tone === 'diplomacy'
+                              ? 'border-sky-400/35 bg-sky-950/20 text-slate-100'
+                              : ev.tone === 'tech'
+                                ? 'border-emerald-400/35 bg-emerald-950/20 text-slate-100'
+                                : 'border-slate-700/70 bg-slate-900/55 text-slate-200'
+                      } ${ev.provinceId ? 'hover:border-sky-300 cursor-pointer' : 'cursor-default'}`}
+                    >
+                      <span className="font-mono-nums mr-1.5 text-[10px] text-sky-300">
+                        D{ev.day} {String(ev.hour).padStart(2, '0')}h
+                      </span>
+                      <span>{ev.text}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* RESEARCH DRAWER */}
         {activeDrawer === 'research' && (
           <div className="space-y-3">
