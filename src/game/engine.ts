@@ -1,9 +1,10 @@
-import { computeAiActions } from './ai';
+import { DEFAULT_BOT_ASSIGNMENTS, computeAiActions } from './ai';
 import {
   ALL_FACTION_IDS,
   BUILDING_DEFS,
   DEFAULT_PLAYER_FACTION,
   INITIAL_RELATIONS,
+  MISSILE_DEFS,
   NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
   PROVINCE_DEFS,
@@ -14,6 +15,7 @@ import {
   VP_TARGET,
   getFactionDef,
 } from './mapData';
+import { awardOfficerXp, getOfficerDef } from './officers';
 import {
   canAfford,
   canCaptureProvince,
@@ -24,20 +26,27 @@ import {
   evaluateGameOutcome,
   findBestCombatTarget,
   findRoute,
+  getAntiAirInterceptChance,
   getBuildingCost,
   getProvinceCount,
+  getProvinceDistanceHops,
   getProvinceIncomePerHour,
+  getSpectatorStandings,
+  getSpectatorWinner,
   getTechModifiers,
   getVictoryPoints,
   isHostile,
 } from './rules';
 import {
+  BotStrategyId,
   BuildingType,
   DiplomaticStatus,
   FactionId,
   GameEvent,
+  GameMode,
   GameSpeed,
   GameState,
+  MissileKind,
   NationState,
   ProvinceState,
   UnitEntity,
@@ -46,6 +55,7 @@ import {
 } from './types';
 
 export const SAVE_STORAGE_KEY = 'iron_meridian_ww3_save_v1';
+export const SAVE_SCHEMA_VERSION = 2;
 
 export interface SimEventHooks {
   onCombat?: (heavy: boolean) => void;
@@ -128,11 +138,19 @@ function spawnUnit(
   return unit;
 }
 
+export interface CreateGameOptions {
+  gameMode?: GameMode;
+  botAssignments?: Partial<Record<FactionId, BotStrategyId>>;
+}
+
 export function createInitialGameState(
   playerFaction: FactionId = DEFAULT_PLAYER_FACTION,
   commanderName = 'Commander',
-  initialSpeed: GameSpeed = 1
+  initialSpeed: GameSpeed = 1,
+  options?: CreateGameOptions
 ): GameState {
+  const gameMode: GameMode = options?.gameMode ?? 'campaign';
+  const botAssignments = options?.botAssignments;
   const safePlayerFaction = PLAYABLE_FACTIONS.includes(playerFaction)
     ? playerFaction
     : DEFAULT_PLAYER_FACTION;
@@ -178,7 +196,10 @@ export function createInitialGameState(
       },
       relations,
       diplomacy,
-      aiTimer: 2.5 + Math.random() * 2.5,
+      aiTimer: 0,
+      botId: botAssignments?.[f] ?? DEFAULT_BOT_ASSIGNMENTS[f] ?? 'standard',
+      missilesLaunched: 0,
+      nukesLaunched: 0,
       unitsDestroyed: 0,
       unitsLost: 0,
       provincesCaptured: 0,
@@ -224,6 +245,8 @@ export function createInitialGameState(
         airbase: def.isCapital ? 1 : 0,
         navalbase: def.isCapital && def.isCoastal ? 1 : 0,
         fort: def.isCapital ? 1 : 0,
+        antiair: 0,
+        silo: 0,
       },
       captureProgress: 0,
       capturingBy: null,
@@ -233,7 +256,9 @@ export function createInitialGameState(
   }
 
   const state: GameState = {
+    saveVersion: SAVE_SCHEMA_VERSION,
     phase: 'title',
+    gameMode,
     commanderName: commanderName.trim() || 'Commander',
     playerFaction: safePlayerFaction,
     simTimeSec: 0,
@@ -244,6 +269,7 @@ export function createInitialGameState(
     nations,
     provinces,
     units: [],
+    officers: [],
     effects: [],
     events: [],
     selectedProvinceId: playerDef.capitalId || (PROVINCE_DEFS.find((p) => p.initialOwner === safePlayerFaction)?.id ?? null),
@@ -325,7 +351,9 @@ export function createInitialGameState(
 
   pushEvent(
     state,
-    `Theater alert: ${playerDef.name} forces mobilized against ${getFactionDef(defaultEnemy).name}.`,
+    gameMode === 'spectator'
+      ? `Spectator theater live: 10 AI commanders deployed across South & East Asia.`
+      : `Theater alert: ${playerDef.name} forces mobilized against ${getFactionDef(defaultEnemy).name}.`,
     'alert',
     state.selectedProvinceId ?? undefined
   );
@@ -551,6 +579,231 @@ export function sendTribute(
   return { ok: true, message: 'Relations improved (+24)' };
 }
 
+export function launchMissile(
+  state: GameState,
+  factionId: FactionId,
+  fromProvId: string,
+  targetProvId: string,
+  kind: MissileKind,
+  rng: () => number = Math.random
+): { ok: boolean; message: string; intercepted?: boolean } {
+  const fromState = state.provinces[fromProvId];
+  const fromDef = PROVINCE_MAP[fromProvId];
+  const targetState = state.provinces[targetProvId];
+  const targetDef = PROVINCE_MAP[targetProvId];
+  const nation = state.nations[factionId];
+  const mDef = MISSILE_DEFS[kind];
+
+  if (!fromState || !fromDef || !targetState || !targetDef || !nation || !mDef) {
+    return { ok: false, message: 'Invalid strike coordinates' };
+  }
+  if (fromState.owner !== factionId) {
+    return { ok: false, message: 'Launch silo not under your command' };
+  }
+  if (fromProvId === targetProvId || targetDef.isSea) {
+    return { ok: false, message: 'Select a valid land target province' };
+  }
+  if ((fromState.buildings.silo ?? 0) < mDef.minSiloLevel) {
+    return { ok: false, message: `Requires Missile Silo Lv.${mDef.minSiloLevel}` };
+  }
+  if (mDef.requiresTech && !nation.tech.unlocked.includes(mDef.requiresTech)) {
+    return { ok: false, message: 'Requires Strategic Warhead Program research' };
+  }
+  const dist = getProvinceDistanceHops(fromProvId, targetProvId);
+  if (dist > mDef.rangeHops) {
+    return { ok: false, message: `Target out of range (${dist}/${mDef.rangeHops} hops)` };
+  }
+  if (!canAfford(nation.resources, mDef.cost)) {
+    return { ok: false, message: 'Insufficient resources for launch' };
+  }
+
+  nation.resources = deductCost(nation.resources, mDef.cost);
+  nation.missilesLaunched = (nation.missilesLaunched ?? 0) + 1;
+  if (kind === 'nuclear') {
+    nation.nukesLaunched = (nation.nukesLaunched ?? 0) + 1;
+  }
+
+  // Launch trajectory effect
+  pushEffect(state, {
+    kind: 'missile',
+    lat: fromDef.lat,
+    lng: fromDef.lng,
+    targetLat: targetDef.lat,
+    targetLng: targetDef.lng,
+    life: kind === 'nuclear' ? 1.1 : 0.75,
+    radius: kind === 'nuclear' ? 7 : 5,
+    color: kind === 'nuclear' ? '#facc15' : '#fb923c',
+  });
+
+  // Diplomatic fallout
+  const targetOwner = targetState.owner;
+  if (targetOwner !== NEUTRAL_FACTION_ID && targetOwner !== factionId && state.nations[targetOwner]) {
+    nation.relations[targetOwner] = Math.max(-100, nation.relations[targetOwner] + mDef.targetRelationPenalty);
+    state.nations[targetOwner].relations[factionId] = Math.max(
+      -100,
+      state.nations[targetOwner].relations[factionId] + mDef.targetRelationPenalty
+    );
+    if (kind === 'nuclear' && nation.diplomacy[targetOwner] !== 'war') {
+      nation.diplomacy[targetOwner] = 'war';
+      state.nations[targetOwner].diplomacy[factionId] = 'war';
+    }
+  }
+  if (mDef.globalRelationPenalty < 0) {
+    for (const fid of PLAYABLE_FACTIONS) {
+      if (fid === factionId || fid === targetOwner) continue;
+      nation.relations[fid] = Math.max(-100, nation.relations[fid] + mDef.globalRelationPenalty);
+      state.nations[fid].relations[factionId] = Math.max(
+        -100,
+        state.nations[fid].relations[factionId] + mDef.globalRelationPenalty
+      );
+    }
+  }
+
+  // Check AA / SAM interception at target
+  const interceptChance =
+    targetOwner !== factionId && targetOwner !== NEUTRAL_FACTION_ID
+      ? getAntiAirInterceptChance(state, targetProvId, targetOwner)
+      : 0;
+  if (interceptChance > 0 && rng() < interceptChance) {
+    pushEffect(state, {
+      kind: 'intercept',
+      lat: targetDef.lat,
+      lng: targetDef.lng,
+      life: 0.9,
+      radius: 24,
+      color: '#38bdf8',
+    });
+    pushEvent(
+      state,
+      `${getFactionDef(targetOwner).shortName} air defenses intercepted ${kind === 'nuclear' ? 'a nuclear warhead' : 'a missile'} over ${targetDef.name}!`,
+      'combat',
+      targetProvId
+    );
+    return { ok: true, intercepted: true, message: `Missile intercepted over ${targetDef.name}!` };
+  }
+
+  // Apply morale, building & unit damage
+  let dmgMult = 1;
+  for (const off of state.officers) {
+    if (off.owner === factionId && off.provinceId === fromProvId) {
+      const oDef = getOfficerDef(off.id);
+      if (oDef && oDef.bonusKind === 'range') {
+        dmgMult += oDef.bonusPerLevel * off.level;
+        const leveled = awardOfficerXp(off, kind === 'nuclear' ? 60 : 30);
+        if (leveled) {
+          pushEvent(state, `${oDef.callsign} promoted to Lv.${off.level}!`, 'info', fromProvId);
+        }
+      }
+    }
+  }
+
+  const totalUnitDmg = Math.round(mDef.unitDamage * dmgMult);
+  let destroyedCount = 0;
+  for (const u of state.units) {
+    if (u.hp <= 0 || u.provinceId !== targetProvId || u.owner === factionId) continue;
+    u.hp -= totalUnitDmg;
+    u.hitFlash = 1;
+    if (u.hp <= 0) {
+      destroyedCount += 1;
+      nation.unitsDestroyed += 1;
+      if (state.nations[u.owner]) state.nations[u.owner].unitsLost += 1;
+    }
+  }
+  state.units = state.units.filter((u) => u.hp > 0);
+
+  // Damage province infrastructure (highest levels first)
+  let remainingLevels = mDef.buildingDamage;
+  const bKeys: BuildingType[] = ['silo', 'airbase', 'industry', 'fort', 'antiair', 'navalbase'];
+  for (const bk of bKeys) {
+    if (remainingLevels <= 0) break;
+    const cur = targetState.buildings[bk] ?? 0;
+    if (cur > 0) {
+      const cut = Math.min(cur, remainingLevels);
+      targetState.buildings[bk] = cur - cut;
+      remainingLevels -= cut;
+    }
+  }
+
+  targetState.hp = Math.max(10, targetState.hp - mDef.moralePenalty);
+  targetState.underAttackTimer = 6.0;
+  state.trauma = Math.min(1, state.trauma + (kind === 'nuclear' ? 0.9 : 0.45));
+
+  pushEffect(state, {
+    kind: kind === 'nuclear' ? 'nuke' : 'explosion',
+    lat: targetDef.lat,
+    lng: targetDef.lng,
+    life: kind === 'nuclear' ? 2.1 : 1.0,
+    radius: kind === 'nuclear' ? 54 : 26,
+    color: kind === 'nuclear' ? '#fef08a' : '#f97316',
+  });
+
+  pushEvent(
+    state,
+    kind === 'nuclear'
+      ? `NUCLEAR STRIKE: ${getFactionDef(factionId).name} hit ${targetDef.name} (${destroyedCount} units lost, morale ${Math.round(targetState.hp)}%).`
+      : `Missile strike: ${getFactionDef(factionId).shortName} hit ${targetDef.name} (${destroyedCount} units lost, morale ${Math.round(targetState.hp)}%).`,
+    'alert',
+    targetProvId
+  );
+
+  return {
+    ok: true,
+    intercepted: false,
+    message: `${kind === 'nuclear' ? 'Nuclear' : 'Ballistic'} strike impacted ${targetDef.name}!`,
+  };
+}
+
+export function recruitOfficer(
+  state: GameState,
+  factionId: FactionId,
+  officerId: string,
+  provinceId: string
+): { ok: boolean; message: string } {
+  const oDef = getOfficerDef(officerId);
+  const nation = state.nations[factionId];
+  const pState = state.provinces[provinceId];
+  const pDef = PROVINCE_MAP[provinceId];
+  if (!oDef || !nation || !pState || !pDef) return { ok: false, message: 'Invalid officer or province' };
+  if (pState.owner !== factionId || pDef.isSea) {
+    return { ok: false, message: 'Select an owned land province for assignment' };
+  }
+  if (state.officers.some((o) => o.id === officerId)) {
+    return { ok: false, message: `${oDef.callsign} is already in service` };
+  }
+  if (nation.resources.funds < oDef.costFunds || nation.resources.rare < oDef.costRare) {
+    return { ok: false, message: 'Insufficient funds or rare materials' };
+  }
+  nation.resources.funds -= oDef.costFunds;
+  nation.resources.rare -= oDef.costRare;
+  state.officers.push({
+    id: officerId,
+    owner: factionId,
+    provinceId,
+    level: 1,
+    xp: 0,
+  });
+  pushEvent(state, `${oDef.name} ("${oDef.callsign}") assigned to ${pDef.name}.`, 'info', provinceId);
+  return { ok: true, message: `${oDef.callsign} assigned to ${pDef.name}` };
+}
+
+export function assignOfficer(
+  state: GameState,
+  factionId: FactionId,
+  officerId: string,
+  provinceId: string
+): { ok: boolean; message: string } {
+  const officer = state.officers.find((o) => o.id === officerId && o.owner === factionId);
+  const pState = state.provinces[provinceId];
+  const pDef = PROVINCE_MAP[provinceId];
+  if (!officer) return { ok: false, message: 'Officer not under your command' };
+  if (!pState || !pDef || pState.owner !== factionId || pDef.isSea) {
+    return { ok: false, message: 'Target must be an owned land province' };
+  }
+  officer.provinceId = provinceId;
+  const oDef = getOfficerDef(officerId);
+  return { ok: true, message: `${oDef?.callsign ?? officerId} relocated to ${pDef.name}` };
+}
+
 export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventHooks = {}) {
   const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
@@ -585,12 +838,33 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         if (!def || def.isSea) continue;
         const nation = state.nations[pState.owner];
         if (!nation) continue;
-        const inc = getProvinceIncomePerHour(def, pState, nation);
+        const inc = getProvinceIncomePerHour(def, pState, nation, state);
         nation.resources.funds += inc.funds;
         nation.resources.supplies += inc.supplies;
         nation.resources.fuel += inc.fuel;
         nation.resources.manpower += inc.manpower;
         nation.resources.rare += inc.rare;
+
+        // Gradual morale recovery when province is secure
+        if (pState.underAttackTimer <= 0 && pState.hp < pState.maxHp) {
+          pState.hp = Math.min(pState.maxHp, pState.hp + 1.5);
+        }
+      }
+
+      // Passive hourly XP for officers stationed in owned provinces
+      for (const off of state.officers) {
+        const pState = state.provinces[off.provinceId];
+        if (!pState || pState.owner !== off.owner) continue;
+        const leveled = awardOfficerXp(off, 15);
+        if (leveled) {
+          const oDef = getOfficerDef(off.id);
+          pushEvent(
+            state,
+            `${oDef?.callsign ?? off.id} promoted to Lv.${off.level}.`,
+            'info',
+            off.provinceId
+          );
+        }
       }
 
       // Friendly garrison repair & unit regeneration when stationed on friendly territory
@@ -600,6 +874,24 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         if (!pState || pState.owner !== unit.owner || pState.underAttackTimer > 0) continue;
         const bonus = pState.buildings.fort > 0 ? 1.5 : 0;
         unit.hp = Math.min(unit.maxHp, unit.hp + 2.5 + bonus);
+      }
+
+      // Fog-safe AI commanders act ONCE per game hour using their assigned bot strategy
+      for (const factionId of PLAYABLE_FACTIONS) {
+        if (state.gameMode !== 'spectator' && factionId === state.playerFaction) continue;
+        const acts = computeAiActions(state, factionId);
+        for (const a of acts) {
+          if (a.kind === 'research' && a.techId) startResearch(state, factionId, a.techId);
+          if (a.kind === 'build' && a.provinceId && a.buildingType) {
+            startBuilding(state, factionId, a.provinceId, a.buildingType);
+          }
+          if (a.kind === 'recruit' && a.provinceId && a.unitType) {
+            startRecruiting(state, factionId, a.provinceId, a.unitType);
+          }
+          if (a.kind === 'move' && a.unitId && a.targetProvinceId) {
+            issueMoveOrder(state, a.unitId, a.targetProvinceId);
+          }
+        }
       }
     }
 
@@ -660,7 +952,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           }
         } else if (item.kind === 'building' && item.buildingType) {
           pState.buildings[item.buildingType] = Math.min(
-            3,
+            BUILDING_DEFS[item.buildingType].maxLevel,
             (pState.buildings[item.buildingType] ?? 0) + 1
           );
           if (pState.owner === state.playerFaction) {
@@ -746,7 +1038,8 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           target,
           state.nations[unit.owner],
           state.nations[target.owner],
-          state.provinces[target.provinceId]
+          state.provinces[target.provinceId],
+          state
         );
         const dmg = isRangedShot ? Math.max(4, Math.round(dmgBase * 0.65)) : dmgBase;
         target.hp -= dmg;
@@ -755,6 +1048,24 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         unit.heading = computeHeading(unit.lat, unit.lng, target.lat, target.lng);
         const provState = state.provinces[target.provinceId];
         if (provState) provState.underAttackTimer = 4.0;
+
+        // Air-raid anti-air interception counter-fire from fixed AA sites & SAMs
+        if (UNIT_DEFS[unit.type].domain === 'air' && provState && provState.owner === target.owner) {
+          const aaChance = getAntiAirInterceptChance(state, target.provinceId, target.owner);
+          if (aaChance > 0 && Math.random() < aaChance * 0.5) {
+            const aaDmg = Math.round(10 + aaChance * 20);
+            unit.hp -= aaDmg;
+            unit.hitFlash = 1;
+            pushEffect(state, {
+              kind: 'intercept',
+              lat: unit.lat,
+              lng: unit.lng,
+              life: 0.45,
+              radius: 14,
+              color: '#38bdf8',
+            });
+          }
+        }
 
         pushEffect(state, {
           kind:
@@ -786,6 +1097,15 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           unit.vetRank = Math.min(3, Math.floor(unit.kills / 2));
           state.nations[unit.owner].unitsDestroyed += 1;
           state.nations[target.owner].unitsLost += 1;
+          for (const off of state.officers) {
+            if (off.owner === unit.owner && off.provinceId === unit.provinceId) {
+              const leveled = awardOfficerXp(off, 35);
+              if (leveled) {
+                const oDef = getOfficerDef(off.id);
+                pushEvent(state, `${oDef?.callsign ?? off.id} promoted to Lv.${off.level}!`, 'info', unit.provinceId);
+              }
+            }
+          }
           state.trauma = Math.min(1, state.trauma + (target.owner === state.playerFaction || unit.owner === state.playerFaction ? 0.3 : 0.08));
           pushEffect(state, {
             kind: 'smoke',
@@ -882,30 +1202,32 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
     }
   }
 
-  // 6. AI commanders think every few seconds
-  for (const factionId of PLAYABLE_FACTIONS) {
-    if (factionId === state.playerFaction) continue;
-    const nation = state.nations[factionId];
-    nation.aiTimer -= simDt;
-    if (nation.aiTimer <= 0) {
-      nation.aiTimer = 4.2 + Math.random() * 2.5;
-      const acts = computeAiActions(state, factionId);
-      for (const a of acts) {
-        if (a.kind === 'research' && a.techId) startResearch(state, factionId, a.techId);
-        if (a.kind === 'build' && a.provinceId && a.buildingType) {
-          startBuilding(state, factionId, a.provinceId, a.buildingType);
-        }
-        if (a.kind === 'recruit' && a.provinceId && a.unitType) {
-          startRecruiting(state, factionId, a.provinceId, a.unitType);
-        }
-        if (a.kind === 'move' && a.unitId && a.targetProvinceId) {
-          issueMoveOrder(state, a.unitId, a.targetProvinceId);
-        }
-      }
+  // 6. Check victory/defeat or spectator match conclusion (AI runs once per game hour inside step 1 above)
+  if (state.gameMode === 'spectator') {
+    const winnerId = getSpectatorWinner(state);
+    if (winnerId) {
+      const standings = getSpectatorStandings(state);
+      const winnerRow = standings.find((r) => r.factionId === winnerId) ?? standings[0];
+      state.phase = 'gameover';
+      state.endSnapshot = {
+        outcome: 'spectator_end',
+        daysElapsed: state.day,
+        victoryPoints: winnerRow.vp,
+        vpTarget: state.vpTarget,
+        provincesHeld: winnerRow.provinces,
+        unitsDestroyed: winnerRow.destroyed,
+        techsUnlocked: winnerRow.techs,
+        commanderName: winnerRow.botId.toUpperCase(),
+        factionName: winnerRow.factionName,
+        winnerFactionId: winnerId,
+        winnerBotId: winnerRow.botId,
+        spectatorStandings: standings,
+      };
+      hooks.onVictory?.();
     }
+    return;
   }
 
-  // 7. Check victory/defeat
   const outcome = evaluateGameOutcome(state);
   if (outcome) {
     state.phase = 'gameover';
@@ -924,10 +1246,80 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
   }
 }
 
+export function migrateCampaignSave(raw: unknown): GameState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<GameState>;
+  if (!parsed.provinces || !parsed.nations || !Array.isArray(parsed.units)) return null;
+
+  const validSpeeds: GameSpeed[] = [0, 1, 4, 10];
+  let migratedSpeed: GameSpeed = 1;
+  if (parsed.speed !== undefined) {
+    if (validSpeeds.includes(parsed.speed as GameSpeed)) {
+      migratedSpeed = parsed.speed as GameSpeed;
+    } else if ((parsed.speed as number) === 2) {
+      migratedSpeed = 4;
+    }
+  }
+
+  const migratedProvinces: Record<string, ProvinceState> = {};
+  for (const [id, p] of Object.entries(parsed.provinces)) {
+    const b = p.buildings ?? ({} as Partial<Record<BuildingType, number>>);
+    migratedProvinces[id] = {
+      ...p,
+      hp: typeof p.hp === 'number' ? p.hp : 100,
+      maxHp: typeof p.maxHp === 'number' ? p.maxHp : 100,
+      buildings: {
+        industry: b.industry ?? 0,
+        airbase: b.airbase ?? 0,
+        navalbase: b.navalbase ?? 0,
+        fort: b.fort ?? 0,
+        antiair: b.antiair ?? 0,
+        silo: b.silo ?? 0,
+      },
+      captureProgress: p.captureProgress ?? 0,
+      capturingBy: p.capturingBy ?? null,
+      underAttackTimer: p.underAttackTimer ?? 0,
+      productionQueue: Array.isArray(p.productionQueue) ? p.productionQueue : [],
+    };
+  }
+
+  const migratedNations: Record<FactionId, NationState> = {};
+  for (const [fid, n] of Object.entries(parsed.nations)) {
+    migratedNations[fid] = {
+      ...n,
+      botId: n.botId ?? DEFAULT_BOT_ASSIGNMENTS[fid] ?? 'standard',
+      missilesLaunched: n.missilesLaunched ?? 0,
+      nukesLaunched: n.nukesLaunched ?? 0,
+      unitsDestroyed: n.unitsDestroyed ?? 0,
+      unitsLost: n.unitsLost ?? 0,
+      provincesCaptured: n.provincesCaptured ?? 0,
+    };
+  }
+
+  return {
+    ...(parsed as GameState),
+    saveVersion: SAVE_SCHEMA_VERSION,
+    gameMode: parsed.gameMode === 'spectator' ? 'spectator' : 'campaign',
+    speed: migratedSpeed,
+    officers: Array.isArray(parsed.officers) ? parsed.officers : [],
+    effects: Array.isArray(parsed.effects) ? parsed.effects : [],
+    events: Array.isArray(parsed.events) ? parsed.events : [],
+    provinces: migratedProvinces,
+    nations: migratedNations,
+    vpTarget: typeof parsed.vpTarget === 'number' ? parsed.vpTarget : VP_TARGET,
+    trauma: typeof parsed.trauma === 'number' ? parsed.trauma : 0,
+    endSnapshot: parsed.endSnapshot ?? null,
+    nextEntitySeq: typeof parsed.nextEntitySeq === 'number' ? parsed.nextEntitySeq : 100,
+  };
+}
+
 export function saveCampaign(state: GameState) {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({ ...state, saveVersion: SAVE_SCHEMA_VERSION })
+    );
   } catch {
     // ignore storage quota errors
   }
@@ -938,9 +1330,7 @@ export function loadCampaign(): GameState | null {
     if (typeof localStorage === 'undefined') return null;
     const raw = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as GameState;
-    if (!parsed || !parsed.provinces || !parsed.nations || !parsed.units) return null;
-    return parsed;
+    return migrateCampaignSave(JSON.parse(raw));
   } catch {
     return null;
   }

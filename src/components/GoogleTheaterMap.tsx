@@ -1,4 +1,5 @@
 import { APIProvider, AdvancedMarker, Map as GoogleMap } from '@vis.gl/react-google-maps';
+import { computeVisibleProvinces } from '../game/ai';
 import { PROVINCE_DEFS, getFactionDef } from '../game/mapData';
 import { GameState } from '../game/types';
 
@@ -28,6 +29,11 @@ export function GoogleTheaterMap({
     );
   }
 
+  const visibleIds =
+    gameState.gameMode === 'spectator'
+      ? null
+      : computeVisibleProvinces(gameState, gameState.playerFaction);
+
   return (
     <div className="h-full w-full" data-testid="google-theater-map">
       <APIProvider apiKey={MAPS_API_KEY} language="en" region="IN">
@@ -45,9 +51,12 @@ export function GoogleTheaterMap({
           {PROVINCE_DEFS.filter((p) => !p.isSea).map((prov) => {
             const pState = gameState.provinces[prov.id];
             if (!pState) return null;
+            const isVisible = visibleIds === null || visibleIds.has(prov.id);
             const fDef = getFactionDef(pState.owner);
             const isSelected = gameState.selectedProvinceId === prov.id;
-            const unitsHere = gameState.units.filter((u) => u.provinceId === prov.id);
+            const unitsHere = isVisible
+              ? gameState.units.filter((u) => u.provinceId === prov.id)
+              : [];
             return (
               <AdvancedMarker
                 key={prov.id}
@@ -57,7 +66,10 @@ export function GoogleTheaterMap({
               >
                 <div
                   className="flex flex-col items-center cursor-pointer"
-                  style={{ transform: isSelected ? 'scale(1.16)' : 'scale(1)' }}
+                  style={{
+                    transform: isSelected ? 'scale(1.16)' : 'scale(1)',
+                    opacity: isVisible ? 1 : 0.65,
+                  }}
                 >
                   <div
                     className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold text-white shadow-md whitespace-nowrap"
@@ -86,7 +98,11 @@ export function GoogleTheaterMap({
           })}
 
           {gameState.units
-            .filter((u) => u.toProvinceId !== null || PROVINCE_DEFS.find((p) => p.id === u.provinceId)?.isSea)
+            .filter(
+              (u) =>
+                (visibleIds === null || u.owner === gameState.playerFaction || visibleIds.has(u.provinceId)) &&
+                (u.toProvinceId !== null || PROVINCE_DEFS.find((p) => p.id === u.provinceId)?.isSea)
+            )
             .map((unit) => {
               const fDef = getFactionDef(unit.owner);
               return (

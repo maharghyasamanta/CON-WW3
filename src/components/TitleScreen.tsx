@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Play, RotateCcw } from 'lucide-react';
+import { Eye, Play, RotateCcw, Swords } from 'lucide-react';
+import { BOT_STRATEGY_LIST } from '../game/ai';
 import { ARENA_LIST, PLAYABLE_FACTIONS, getFactionDef } from '../game/mapData';
-import { ArenaId, FactionId } from '../game/types';
+import { ArenaId, BotStrategyId, FactionId, GameMode } from '../game/types';
 
 const TITLE_KEY_ART = '/src/assets/images/title_key_art_1797933769461.jpg';
 
@@ -9,10 +10,14 @@ interface TitleScreenProps {
   commanderName: string;
   selectedFaction: FactionId;
   selectedArena: ArenaId;
+  gameMode: GameMode;
+  botAssignments: Record<FactionId, BotStrategyId>;
   hasSavedGame: boolean;
   onNameChange: (name: string) => void;
   onFactionChange: (faction: FactionId) => void;
   onArenaChange: (arena: ArenaId) => void;
+  onGameModeChange: (mode: GameMode) => void;
+  onBotAssignmentChange: (factionId: FactionId, botId: BotStrategyId) => void;
   onStartNew: () => void;
   onResumeSaved: () => void;
 }
@@ -21,10 +26,14 @@ export function TitleScreen({
   commanderName,
   selectedFaction,
   selectedArena,
+  gameMode,
+  botAssignments,
   hasSavedGame,
   onNameChange,
   onFactionChange,
   onArenaChange,
+  onGameModeChange,
+  onBotAssignmentChange,
   onStartNew,
   onResumeSaved,
 }: TitleScreenProps) {
@@ -63,9 +72,9 @@ export function TitleScreen({
       </div>
 
       {/* Center Command Emblem & Launch Panel */}
-      <main className="relative z-10 flex h-full w-full flex-col items-center justify-center px-4 pb-10 pt-14">
+      <main className="relative z-10 flex h-full w-full flex-col items-center justify-center px-4 pb-10 pt-16">
         <div
-          className="relative flex w-full max-w-[480px] flex-col items-center rounded-xl border border-sky-200/35 px-6 pb-5 pt-[126px] shadow-2xl"
+          className="relative flex w-full max-w-[500px] flex-col items-center rounded-xl border border-sky-200/35 px-6 pb-5 pt-[124px] shadow-2xl"
           style={{
             background: 'linear-gradient(180deg, rgba(22, 46, 66, 0.94) 0%, rgba(13, 28, 42, 0.97) 100%)',
             boxShadow: '0 24px 64px rgba(0,0,0,0.65), 0 0 0 1px rgba(125,211,252,0.18)',
@@ -131,32 +140,66 @@ export function TitleScreen({
             </svg>
           </div>
 
-          <div className="w-full space-y-4">
-            {/* Commander Name Input */}
-            <div>
-              <label
-                htmlFor="commander-name"
-                className="mb-1.5 block text-center font-display text-sm font-semibold tracking-wider text-sky-200"
+          <div className="w-full space-y-3">
+            {/* Game Mode Toggle */}
+            <div className="grid grid-cols-2 gap-1.5 rounded-md border border-slate-500/40 bg-slate-900/60 p-1" role="radiogroup" aria-label="Game Mode">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={gameMode === 'campaign'}
+                onClick={() => onGameModeChange('campaign')}
+                className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  gameMode === 'campaign'
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
               >
-                Choose a Commander Name
-              </label>
-              <input
-                id="commander-name"
-                type="text"
-                maxLength={24}
-                value={commanderName}
-                onChange={(e) => onNameChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') onStartNew();
-                }}
-                placeholder="Commander"
-                className="w-full rounded-md border border-slate-300/60 bg-slate-100 px-3.5 py-2.5 text-center text-sm font-semibold text-slate-900 placeholder-slate-500 outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-              />
+                <Swords className="h-3.5 w-3.5" />
+                Player vs AI
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={gameMode === 'spectator'}
+                onClick={() => onGameModeChange('spectator')}
+                className={`flex items-center justify-center gap-1.5 rounded py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  gameMode === 'spectator'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Bot vs Bot Spectator
+              </button>
             </div>
+
+            {/* Commander Name Input (campaign mode only) */}
+            {gameMode === 'campaign' && (
+              <div>
+                <label
+                  htmlFor="commander-name"
+                  className="mb-1 block text-center font-display text-sm font-semibold tracking-wider text-sky-200"
+                >
+                  Choose a Commander Name
+                </label>
+                <input
+                  id="commander-name"
+                  type="text"
+                  maxLength={24}
+                  value={commanderName}
+                  onChange={(e) => onNameChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') onStartNew();
+                  }}
+                  placeholder="Commander"
+                  className="w-full rounded-md border border-slate-300/60 bg-slate-100 px-3.5 py-2 text-center text-sm font-semibold text-slate-900 placeholder-slate-500 outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                />
+              </div>
+            )}
 
             {/* Arena Type Selector */}
             <div>
-              <div className="mb-1.5 text-center font-display text-xs font-semibold tracking-wider text-slate-300">
+              <div className="mb-1 text-center font-display text-xs font-semibold tracking-wider text-slate-300">
                 Select Arena Type
               </div>
               <div
@@ -189,50 +232,92 @@ export function TitleScreen({
                   );
                 })}
               </div>
-              <p className="mt-1.5 text-center text-[11px] leading-snug text-slate-300/85">
-                Theater: South &amp; East Asia (India-POV · 10 Nations · 41 Provinces · Player vs AI)
+              <p className="mt-1 text-center text-[11px] leading-snug text-slate-300/85">
+                Theater: South &amp; East Asia (India-POV · 10 Nations · 41 Provinces ·{' '}
+                {gameMode === 'spectator' ? 'Bot vs Bot' : 'Player vs AI'})
               </p>
             </div>
 
-            {/* Faction Selector */}
-            <div>
-              <div className="mb-1.5 text-center font-display text-xs font-semibold tracking-wider text-slate-300">
-                Select Nation Command
+            {/* Faction Selector (campaign) OR Per-Country Bot Picker (spectator) */}
+            {gameMode === 'campaign' ? (
+              <div>
+                <div className="mb-1 text-center font-display text-xs font-semibold tracking-wider text-slate-300">
+                  Select Nation Command
+                </div>
+                <div
+                  className="grid max-h-[152px] grid-cols-2 gap-1.5 overflow-y-auto theater-scroll pr-1 sm:grid-cols-3"
+                  role="radiogroup"
+                  aria-label="Select Nation Command"
+                >
+                  {PLAYABLE_FACTIONS.map((fid) => {
+                    const def = getFactionDef(fid);
+                    const active = fid === selectedFaction;
+                    return (
+                      <button
+                        key={fid}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => onFactionChange(fid)}
+                        className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'border-sky-300 bg-sky-500/25 text-white'
+                            : 'border-slate-500/40 bg-slate-900/50 text-slate-300 hover:border-slate-400/70 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
+                          style={{ backgroundColor: def.color }}
+                        />
+                        <span className="truncate">{def.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-center text-xs leading-snug text-slate-300/90">
+                  {getFactionDef(selectedFaction).description}
+                </p>
               </div>
-              <div
-                className="grid max-h-[168px] grid-cols-2 gap-1.5 overflow-y-auto theater-scroll pr-1 sm:grid-cols-3"
-                role="radiogroup"
-                aria-label="Select Nation Command"
-              >
-                {PLAYABLE_FACTIONS.map((fid) => {
-                  const def = getFactionDef(fid);
-                  const active = fid === selectedFaction;
-                  return (
-                    <button
-                      key={fid}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => onFactionChange(fid)}
-                      className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'border-sky-300 bg-sky-500/25 text-white'
-                          : 'border-slate-500/40 bg-slate-900/50 text-slate-300 hover:border-slate-400/70 hover:text-white'
-                      }`}
-                    >
-                      <span
-                        className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
-                        style={{ backgroundColor: def.color }}
-                      />
-                      <span className="truncate">{def.name}</span>
-                    </button>
-                  );
-                })}
+            ) : (
+              <div>
+                <div className="mb-1 text-center font-display text-xs font-semibold tracking-wider text-amber-200">
+                  Assign AI Bot per Country
+                </div>
+                <div
+                  className="max-h-[192px] space-y-1 overflow-y-auto theater-scroll rounded-md border border-slate-600/50 bg-slate-950/45 p-2"
+                  aria-label="Bot picker per country"
+                >
+                  {PLAYABLE_FACTIONS.map((fid) => {
+                    const def = getFactionDef(fid);
+                    return (
+                      <div key={fid} className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
+                            style={{ backgroundColor: def.color }}
+                          />
+                          <span className="truncate font-semibold text-slate-100">{def.name}</span>
+                        </div>
+                        <select
+                          aria-label={`Bot for ${def.name}`}
+                          value={botAssignments[fid] ?? 'standard'}
+                          onChange={(e) =>
+                            onBotAssignmentChange(fid, e.target.value as BotStrategyId)
+                          }
+                          className="rounded border border-slate-600 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-sky-200 outline-none focus:border-amber-400 cursor-pointer"
+                        >
+                          {BOT_STRATEGY_LIST.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <p className="mt-2 text-center text-xs leading-snug text-slate-300/90">
-                {getFactionDef(selectedFaction).description}
-              </p>
-            </div>
+            )}
 
             {/* Primary CTA */}
             <div className="flex flex-col gap-2 pt-1">
@@ -240,10 +325,23 @@ export function TitleScreen({
                 type="button"
                 data-start="true"
                 onClick={onStartNew}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-5 py-3 font-display text-lg font-bold tracking-wider text-slate-950 transition-colors hover:bg-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-200 cursor-pointer"
+                className={`flex w-full items-center justify-center gap-2 rounded-md px-5 py-2.5 font-display text-lg font-bold tracking-wider text-slate-950 transition-colors focus-visible:outline-none focus-visible:ring-2 cursor-pointer ${
+                  gameMode === 'spectator'
+                    ? 'bg-amber-400 hover:bg-amber-300 focus-visible:ring-amber-200'
+                    : 'bg-sky-500 hover:bg-sky-400 focus-visible:ring-sky-200'
+                }`}
               >
-                <Play className="h-4 w-4 fill-current" />
-                Play Now
+                {gameMode === 'spectator' ? (
+                  <>
+                    <Eye className="h-4 w-4" />
+                    Launch Spectator
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4 fill-current" />
+                    Play Now
+                  </>
+                )}
               </button>
 
               {hasSavedGame && (

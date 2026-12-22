@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { computeVisibleProvinces } from '../game/ai';
 import {
   GEO_DATA,
   MAP_BOUNDS,
@@ -208,6 +209,19 @@ function drawUnitIcon(
     ctx.moveTo(0, -4);
     ctx.lineTo(0, 4);
     ctx.stroke();
+  } else if (unit.type === 'sam') {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-10, -6, 20, 12);
+    ctx.fillStyle = fillMain;
+    ctx.fillRect(-8.5, -4.5, 17, 9);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-4, -3);
+    ctx.lineTo(8, -6);
+    ctx.moveTo(-4, 3);
+    ctx.lineTo(8, 0);
+    ctx.stroke();
   } else if (unit.type === 'fighter') {
     ctx.fillStyle = unit.hitFlash > 0.15 ? '#ffffff' : '#334155';
     ctx.strokeStyle = fDef.borderColor;
@@ -380,9 +394,14 @@ export function TheaterCanvas({
     const hitTest = (clientX: number, clientY: number) => {
       const { wx, wy } = screenToWorld(clientX, clientY);
       const st = stateRef.current;
+      const visibleIds =
+        st.gameMode === 'spectator'
+          ? null
+          : computeVisibleProvinces(st, st.playerFaction);
 
       const provFactions = new Map<string, FactionId[]>();
       for (const u of st.units) {
+        if (visibleIds && u.owner !== st.playerFaction && !visibleIds.has(u.provinceId)) continue;
         const pDef = PROVINCE_MAP[u.provinceId];
         if (!u.toProvinceId && pDef && !pDef.isSea) {
           const arr = provFactions.get(u.provinceId) ?? [];
@@ -394,6 +413,7 @@ export function TheaterCanvas({
       let hitUnit: UnitEntity | null = null;
       let bestUDist = 22;
       for (const u of st.units) {
+        if (visibleIds && u.owner !== st.playerFaction && !visibleIds.has(u.provinceId)) continue;
         const provDef = PROVINCE_MAP[u.provinceId];
         const isStationaryLand = !u.toProvinceId && provDef && !provDef.isSea;
         let ax: number;
@@ -607,6 +627,10 @@ export function TheaterCanvas({
       const vw = canvas.width / dpr;
       const vh = canvas.height / dpr;
       const st = stateRef.current;
+      const visibleIds =
+        st.gameMode === 'spectator'
+          ? null
+          : computeVisibleProvinces(st, st.playerFaction);
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -647,10 +671,16 @@ export function TheaterCanvas({
 
         const isSelected = st.selectedProvinceId === def.id;
         const isHovered = hoverProvinceRef.current === def.id;
+        const isFogged = visibleIds !== null && !visibleIds.has(def.id);
         ctx.save();
         ctx.globalAlpha = isSelected ? 0.85 : isHovered ? 0.72 : pState.owner === NEUTRAL_FACTION_ID ? 0.35 : 0.62;
         ctx.fillStyle = fDef.territoryFill;
         ctx.fill();
+        if (isFogged) {
+          ctx.globalAlpha = 0.42;
+          ctx.fillStyle = '#050d18';
+          ctx.fill();
+        }
         ctx.restore();
 
         ctx.lineWidth = isSelected ? 2.0 : isHovered ? 1.3 : 0.75;
@@ -729,9 +759,11 @@ export function TheaterCanvas({
             const tDef = PROVINCE_MAP[tid];
             if (!tDef) continue;
             const tp = project(tDef.lat, tDef.lng);
-            const hasEnemy = st.units.some(
-              (u) => u.provinceId === tid && isHostile(st, selectedUnit.owner, u.owner)
-            );
+            const hasEnemy =
+              (visibleIds === null || visibleIds.has(tid)) &&
+              st.units.some(
+                (u) => u.provinceId === tid && isHostile(st, selectedUnit.owner, u.owner)
+              );
             ctx.strokeStyle = hasEnemy ? 'rgba(251, 146, 60, 0.78)' : 'rgba(250, 204, 21, 0.25)';
             ctx.lineWidth = hasEnemy ? 2.0 : 1.0;
             ctx.setLineDash([4, 4]);
@@ -776,6 +808,7 @@ export function TheaterCanvas({
       // Active unit movement arrows
       for (const u of st.units) {
         if (!u.toProvinceId) continue;
+        if (visibleIds && u.owner !== st.playerFaction && !visibleIds.has(u.provinceId)) continue;
         const pFrom = project(u.lat, u.lng);
         const targetDef = PROVINCE_MAP[u.toProvinceId];
         if (!targetDef) continue;
@@ -874,6 +907,28 @@ export function TheaterCanvas({
         ctx.strokeText(def.name, pt.x, pt.y + (def.isCapital ? 19 : 15));
         ctx.fillStyle = def.isCapital ? '#f8fafc' : '#e2e8f0';
         ctx.fillText(def.name, pt.x, pt.y + (def.isCapital ? 19 : 15));
+
+        // Subtle infrastructure & officer badges (visible provinces only)
+        if (!visibleIds || visibleIds.has(def.id)) {
+          const badges: Array<{ txt: string; color: string }> = [];
+          if ((pState.buildings.antiair ?? 0) > 0) {
+            badges.push({ txt: `AA${pState.buildings.antiair}`, color: '#38bdf8' });
+          }
+          if ((pState.buildings.silo ?? 0) > 0) {
+            badges.push({ txt: `S${pState.buildings.silo}`, color: '#facc15' });
+          }
+          if ((st.officers ?? []).some((o) => o.provinceId === def.id && (o.owner === st.playerFaction || visibleIds === null || visibleIds.has(def.id)))) {
+            badges.push({ txt: '★', color: '#fbbf24' });
+          }
+          if (badges.length > 0) {
+            ctx.font = '700 7.5px "IBM Plex Mono", monospace';
+            const text = badges.map((b) => b.txt).join(' ');
+            ctx.fillStyle = 'rgba(7, 18, 30, 0.85)';
+            ctx.fillRect(pt.x - text.length * 2.6 - 2, pt.y + (def.isCapital ? 21 : 17), text.length * 5.2 + 4, 9);
+            ctx.fillStyle = badges[badges.length - 1].color;
+            ctx.fillText(text, pt.x, pt.y + (def.isCapital ? 28.5 : 24.5));
+          }
+        }
       }
 
       // 7. Visual Effects
@@ -894,6 +949,26 @@ export function TheaterCanvas({
           ctx.beginPath();
           ctx.arc(p.x, p.y, fx.radius * (0.4 + pct * 0.8), 0, Math.PI * 2);
           ctx.fill();
+        } else if (fx.kind === 'nuke') {
+          ctx.globalAlpha = 1 - pct;
+          ctx.fillStyle = pct < 0.25 ? '#ffffff' : pct < 0.55 ? '#fef08a' : '#f97316';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, fx.radius * (0.25 + pct * 0.75), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3.5 * (1 - pct);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, fx.radius * (0.5 + pct * 1.15), 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (fx.kind === 'intercept') {
+          ctx.globalAlpha = 1 - pct;
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.6;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4 + fx.radius * pct, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
         } else if (fx.kind === 'smoke') {
           ctx.globalAlpha = (1 - pct) * 0.55;
           ctx.fillStyle = fx.color;
@@ -923,6 +998,7 @@ export function TheaterCanvas({
       const provinceFactionGroups = new Map<string, Map<FactionId, UnitEntity[]>>();
 
       for (const unit of st.units) {
+        if (visibleIds && unit.owner !== st.playerFaction && !visibleIds.has(unit.provinceId)) continue;
         if (unit.toProvinceId || PROVINCE_MAP[unit.provinceId]?.isSea) {
           movingUnits.push(unit);
         } else {
@@ -940,6 +1016,7 @@ export function TheaterCanvas({
       const priorityOrder: Record<string, number> = {
         tank: 6,
         artillery: 5,
+        sam: 4.5,
         bomber: 4,
         fighter: 3,
         cruiser: 5,

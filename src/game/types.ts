@@ -1,12 +1,26 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
+export type GameMode = 'campaign' | 'spectator';
+
 export type FactionId = string;
 
-export type UnitType = 'infantry' | 'tank' | 'artillery' | 'fighter' | 'bomber' | 'cruiser' | 'submarine';
+export type BotStrategyId = 'standard' | 'maharghya' | 'kuldeep';
+
+export type UnitType =
+  | 'infantry'
+  | 'tank'
+  | 'artillery'
+  | 'sam'
+  | 'fighter'
+  | 'bomber'
+  | 'cruiser'
+  | 'submarine';
 
 export type Domain = 'land' | 'sea' | 'air';
 
-export type BuildingType = 'industry' | 'airbase' | 'navalbase' | 'fort';
+export type BuildingType = 'industry' | 'airbase' | 'navalbase' | 'fort' | 'antiair' | 'silo';
+
+export type MissileKind = 'conventional' | 'nuclear';
 
 export type DiplomaticStatus = 'war' | 'peace' | 'pact' | 'coalition';
 
@@ -24,6 +38,27 @@ export interface ArenaDef {
   speed: 1 | 4 | 10;
   paceLabel: string;
   description: string;
+}
+
+export type OfficerBonusKind = 'attack' | 'defense' | 'naval' | 'air' | 'economy' | 'range';
+
+export interface OfficerDef {
+  id: string;
+  name: string;
+  callsign: string;
+  bonusKind: OfficerBonusKind;
+  bonusPerLevel: number; // e.g., 0.12 = +12% per level
+  costFunds: number;
+  costRare: number;
+  description: string;
+}
+
+export interface OfficerInstance {
+  id: string; // matches OfficerDef.id
+  owner: FactionId;
+  provinceId: string;
+  level: number; // 1..5
+  xp: number;
 }
 
 export interface Resources {
@@ -80,7 +115,7 @@ export interface ProvinceDef {
 export interface ProvinceState {
   id: string;
   owner: FactionId;
-  hp: number; // garrison / morale 0..100
+  hp: number; // province morale 0..100 (scales income & stability)
   maxHp: number;
   buildings: Record<BuildingType, number>; // level 0..3
   captureProgress: number; // 0..100
@@ -110,6 +145,7 @@ export interface UnitDef {
   defense: number;
   speed: number; // normalized map distance / sec
   range?: number; // 0/undefined = melee same province, 1 = bombard adjacent provinces
+  antiAirPower?: number; // interception rating vs aircraft & missiles
   role: string;
   bonusVs: Partial<Record<UnitType, number>>; // multiplier bonus
   requiresBuilding?: { type: BuildingType; level: number };
@@ -155,6 +191,7 @@ export interface TechNode {
     incomeMult?: number;
     speedMult?: number;
     fortBonus?: number;
+    unlocksNuclear?: boolean;
   };
 }
 
@@ -172,6 +209,9 @@ export interface NationState {
   relations: Record<FactionId, number>; // -100 to 100
   diplomacy: Record<FactionId, DiplomaticStatus>;
   aiTimer: number;
+  botId?: BotStrategyId;
+  missilesLaunched?: number;
+  nukesLaunched?: number;
   unitsDestroyed: number;
   unitsLost: number;
   provincesCaptured: number;
@@ -179,7 +219,7 @@ export interface NationState {
 
 export interface VisualEffect {
   id: string;
-  kind: 'explosion' | 'smoke' | 'muzzle' | 'sonar' | 'capture' | 'shell' | 'missile';
+  kind: 'explosion' | 'smoke' | 'muzzle' | 'sonar' | 'capture' | 'shell' | 'missile' | 'nuke' | 'intercept';
   lat: number;
   lng: number;
   targetLat?: number;
@@ -199,8 +239,21 @@ export interface GameEvent {
   provinceId?: string;
 }
 
+export interface SpectatorResultRow {
+  factionId: FactionId;
+  factionName: string;
+  botId: BotStrategyId;
+  vp: number;
+  provinces: number;
+  units: number;
+  destroyed: number;
+  lost: number;
+  techs: number;
+  nukes: number;
+}
+
 export interface CampaignStats {
-  outcome: 'victory' | 'defeat';
+  outcome: 'victory' | 'defeat' | 'spectator_end';
   daysElapsed: number;
   victoryPoints: number;
   vpTarget: number;
@@ -209,10 +262,15 @@ export interface CampaignStats {
   techsUnlocked: number;
   commanderName: string;
   factionName: string;
+  winnerFactionId?: FactionId;
+  winnerBotId?: BotStrategyId;
+  spectatorStandings?: SpectatorResultRow[];
 }
 
 export interface GameState {
+  saveVersion?: number;
   phase: GamePhase;
+  gameMode: GameMode;
   commanderName: string;
   playerFaction: FactionId;
   simTimeSec: number; // total elapsed game seconds
@@ -223,6 +281,7 @@ export interface GameState {
   nations: Record<FactionId, NationState>;
   provinces: Record<string, ProvinceState>;
   units: UnitEntity[];
+  officers: OfficerInstance[];
   effects: VisualEffect[];
   events: GameEvent[];
   selectedProvinceId: string | null;
@@ -241,6 +300,7 @@ export interface GlobalRankingEntry {
   destroyed: number;
   lost: number;
   techs: number;
+  botId?: BotStrategyId;
   statusVsPlayer: DiplomaticStatus;
 }
 

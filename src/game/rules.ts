@@ -7,6 +7,7 @@ import {
   UNIT_DEFS,
   getFactionDef,
 } from './mapData';
+import { getOfficerBonusValue, getOfficerDef } from './officers';
 import {
   BuildingType,
   Domain,
@@ -14,12 +15,32 @@ import {
   GameState,
   GlobalRankingEntry,
   NationState,
+  OfficerBonusKind,
   ProvinceDef,
   ProvinceState,
   Resources,
+  SpectatorResultRow,
   UnitEntity,
   UnitType,
 } from './types';
+
+export function getOfficerBonusAtProvince(
+  state: GameState | undefined,
+  owner: FactionId,
+  provinceId: string | undefined,
+  bonusKind: OfficerBonusKind
+): number {
+  if (!state || !provinceId || !state.officers) return 0;
+  let bonus = 0;
+  for (const off of state.officers) {
+    if (off.owner !== owner || off.provinceId !== provinceId) continue;
+    const def = getOfficerDef(off.id);
+    if (def && def.bonusKind === bonusKind) {
+      bonus += getOfficerBonusValue(off);
+    }
+  }
+  return bonus;
+}
 
 export function getTechModifiers(nation: NationState) {
   const unlockedSet = new Set(nation.tech.unlocked);
@@ -81,11 +102,15 @@ export function getBuildingCost(type: BuildingType, currentLevel: number): Parti
 export function getProvinceIncomePerHour(
   def: ProvinceDef,
   pState: ProvinceState,
-  nation: NationState | undefined
+  nation: NationState | undefined,
+  state?: GameState
 ): Resources {
   const industryMult = 1 + (pState.buildings.industry ?? 0) * 0.35;
   const techMult = nation ? getTechModifiers(nation).incomeMult : 1;
-  const mult = industryMult * techMult * 0.25; // scaled per game hour
+  const moraleRatio = pState.maxHp > 0 ? Math.max(0, Math.min(1, pState.hp / pState.maxHp)) : 1;
+  const moraleMult = 0.5 + 0.5 * moraleRatio;
+  const econOfficerBonus = getOfficerBonusAtProvince(state, pState.owner, pState.id, 'economy');
+  const mult = industryMult * techMult * moraleMult * (1 + econOfficerBonus) * 0.25; // scaled per game hour
 
   return {
     funds: (def.baseIncome.funds ?? 0) * mult,
@@ -103,7 +128,7 @@ export function getNationIncomePerHour(state: GameState, factionId: FactionId): 
     if (pState.owner !== factionId) continue;
     const def = PROVINCE_MAP[pState.id];
     if (!def || def.isSea) continue;
-    const inc = getProvinceIncomePerHour(def, pState, nation);
+    const inc = getProvinceIncomePerHour(def, pState, nation, state);
     total.funds += inc.funds;
     total.supplies += inc.supplies;
     total.fuel += inc.fuel;
@@ -149,6 +174,7 @@ export function getGlobalRankings(state: GameState): GlobalRankingEntry[] {
       destroyed: nation?.unitsDestroyed ?? 0,
       lost: nation?.unitsLost ?? 0,
       techs: nation?.tech.unlocked.length ?? 0,
+      botId: nation?.botId,
       statusVsPlayer: fid === state.playerFaction ? 'coalition' : playerNation?.diplomacy[fid] ?? 'peace',
     };
   }).sort((a, b) => b.vp - a.vp || b.provinces - a.provinces);
@@ -251,7 +277,8 @@ export function computeAttackDamage(
   defender: UnitEntity,
   attackerNation: NationState | undefined,
   defenderNation: NationState | undefined,
-  defenderProvince: ProvinceState | undefined
+  defenderProvince: ProvinceState | undefined,
+  state?: GameState
 ): number {
   const aDef = UNIT_DEFS[attacker.type];
   const dDef = UNIT_DEFS[defender.type];
@@ -263,12 +290,99 @@ export function computeAttackDamage(
   const vetBonus = 1 + attacker.vetRank * 0.12;
   const healthFactor = 0.55 + 0.45 * (attacker.hp / attacker.maxHp);
 
-  const rawAttack = aDef.attack * techAtk * bonus * vetBonus * healthFactor;
+  let officerAtk = getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'attack');
+  if (aDef.domain === 'sea') {
+    officerAtk += getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'naval');
+  } else if (aDef.domain === 'air') {
+    officerAtk += getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'air');
+  }
+  if (attacker.type === 'artillery') {
+    officerAtk += getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'range');
+  }
+
+  const rawAttack = aDef.attack * techAtk * bonus * vetBonus * healthFactor * (1 + officerAtk);
   const fortLevel = defenderProvince?.buildings.fort ?? 0;
-  const fortMitigation = Math.min(0.65, fortLevel * 0.16 + (dMods?.fortBonus ?? 0));
+  const officerDef = getOfficerBonusAtProvince(state, defender.owner, defenderProvince?.id, 'defense');
+  const fortMitigation = Math.min(0.75, fortLevel * 0.16 + (dMods?.fortBonus ?? 0) + officerDef);
   const armorFactor = 1 - Math.min(0.45, dDef.defense / 95);
 
   return Math.max(4, Math.round(rawAttack * (1 - fortMitigation) * (0.75 + armorFactor * 0.5)));
+}
+
+export function getAntiAirInterceptChance(
+  state: GameState,
+  targetProvinceId: string,
+  defenderOwner: FactionId
+): number {
+  const pState = state.provinces[targetProvinceId];
+  const pDef = PROVINCE_MAP[targetProvinceId];
+  if (!pState || !pDef) return 0;
+
+  let chance = (pState.buildings.antiair ?? 0) * 0.22;
+
+  const nearbyIds = new Set<string>([targetProvinceId, ...pDef.neighbors]);
+  for (const u of state.units) {
+    if (u.hp <= 0 || u.owner !== defenderOwner) continue;
+    const aa = UNIT_DEFS[u.type].antiAirPower ?? 0;
+    if (aa <= 0) continue;
+    if (u.provinceId === targetProvinceId) chance += aa;
+    else if (nearbyIds.has(u.provinceId)) chance += aa * 0.5;
+  }
+
+  const airOfficer = getOfficerBonusAtProvince(state, defenderOwner, targetProvinceId, 'air');
+  if (airOfficer > 0) {
+    chance *= 1 + airOfficer;
+  }
+
+  return Math.max(0, Math.min(0.85, chance));
+}
+
+export function getProvinceDistanceHops(fromId: string, toId: string): number {
+  if (fromId === toId) return 0;
+  const queue: Array<[string, number]> = [[fromId, 0]];
+  const visited = new Set<string>([fromId]);
+  while (queue.length > 0) {
+    const [cur, d] = queue.shift()!;
+    const def = PROVINCE_MAP[cur];
+    if (!def) continue;
+    const nexts = [...def.neighbors, ...(def.seaNeighbors ?? [])];
+    for (const nId of nexts) {
+      if (nId === toId) return d + 1;
+      if (!visited.has(nId)) {
+        visited.add(nId);
+        queue.push([nId, d + 1]);
+      }
+    }
+  }
+  return Infinity;
+}
+
+export function getSpectatorStandings(state: GameState): SpectatorResultRow[] {
+  return PLAYABLE_FACTIONS.map((fid) => {
+    const nation = state.nations[fid];
+    return {
+      factionId: fid,
+      factionName: getFactionDef(fid).name,
+      botId: nation?.botId ?? 'standard',
+      vp: getVictoryPoints(state, fid),
+      provinces: getProvinceCount(state, fid),
+      units: state.units.filter((u) => u.owner === fid && u.hp > 0).length,
+      destroyed: nation?.unitsDestroyed ?? 0,
+      lost: nation?.unitsLost ?? 0,
+      techs: nation?.tech.unlocked.length ?? 0,
+      nukes: nation?.nukesLaunched ?? 0,
+    };
+  }).sort((a, b) => b.vp - a.vp || b.provinces - a.provinces || b.destroyed - a.destroyed);
+}
+
+export function getSpectatorWinner(state: GameState): FactionId | null {
+  if (state.phase !== 'playing' || state.gameMode !== 'spectator') return null;
+  const standings = getSpectatorStandings(state);
+  if (standings.length === 0) return null;
+  if (standings[0].vp >= state.vpTarget) return standings[0].factionId;
+  const alive = standings.filter((r) => r.provinces > 0);
+  if (alive.length === 1) return alive[0].factionId;
+  return null;
 }
 
 export function isHostile(state: GameState, a: FactionId, b: FactionId): boolean {

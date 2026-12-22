@@ -4,7 +4,9 @@ import {
   ArenaId,
   BuildingType,
   IntelCorpusEntry,
+  MissileKind,
   ProvinceDef,
+  Resources,
   TechNode,
   UnitDef,
   UnitType,
@@ -127,6 +129,22 @@ export const UNIT_DEFS: Record<UnitType, UnitDef> = {
     role: 'Ranged rocket salvo · Fires across borders',
     bonusVs: { infantry: 1.35, tank: 1.2 },
   },
+  sam: {
+    type: 'sam',
+    name: 'Mobile SAM Battery',
+    shortName: 'SAM',
+    domain: 'land',
+    cost: { funds: 165, supplies: 65, fuel: 40, rare: 35, manpower: 16 },
+    buildSec: 9,
+    maxHp: 95,
+    attack: 26,
+    defense: 22,
+    speed: 0.2,
+    range: 1,
+    antiAirPower: 0.35,
+    role: 'Anti-air defense · Intercepts jets & missiles',
+    bonusVs: { fighter: 1.6, bomber: 1.9 },
+  },
   fighter: {
     type: 'fighter',
     name: 'Air Superiority Jet',
@@ -170,6 +188,7 @@ export const UNIT_DEFS: Record<UnitType, UnitDef> = {
     defense: 32,
     speed: 0.19,
     range: 1,
+    antiAirPower: 0.18,
     role: 'Sea control · Coastal bombardment',
     bonusVs: { bomber: 1.5, fighter: 1.25, infantry: 1.2 },
     requiresBuilding: { type: 'navalbase', level: 1 },
@@ -195,6 +214,7 @@ export const UNIT_LIST: UnitType[] = [
   'infantry',
   'tank',
   'artillery',
+  'sam',
   'fighter',
   'bomber',
   'cruiser',
@@ -240,6 +260,73 @@ export const BUILDING_DEFS: Record<
     baseCostSupplies: 65,
     buildSec: 8,
     maxLevel: 3,
+  },
+  antiair: {
+    name: 'Fixed AA Site',
+    short: 'AA Site',
+    effect: 'Intercepts incoming air raids & missiles (+22% per level)',
+    baseCostFunds: 145,
+    baseCostSupplies: 75,
+    buildSec: 9,
+    maxLevel: 3,
+  },
+  silo: {
+    name: 'Missile Silo',
+    short: 'Silo',
+    effect: 'Lv.1 conventional · Lv.2 nuclear strike capability',
+    baseCostFunds: 240,
+    baseCostSupplies: 120,
+    buildSec: 14,
+    maxLevel: 3,
+  },
+};
+
+export const BUILDING_LIST: BuildingType[] = [
+  'industry',
+  'airbase',
+  'navalbase',
+  'fort',
+  'antiair',
+  'silo',
+];
+
+export const MISSILE_DEFS: Record<
+  MissileKind,
+  {
+    name: string;
+    cost: Partial<Resources>;
+    unitDamage: number;
+    moralePenalty: number;
+    buildingDamage: number;
+    targetRelationPenalty: number;
+    globalRelationPenalty: number;
+    minSiloLevel: number;
+    rangeHops: number;
+    requiresTech?: string;
+  }
+> = {
+  conventional: {
+    name: 'Conventional Ballistic Missile',
+    cost: { funds: 180, supplies: 60, rare: 35 },
+    unitDamage: 75,
+    moralePenalty: 20,
+    buildingDamage: 1,
+    targetRelationPenalty: -15,
+    globalRelationPenalty: -5,
+    minSiloLevel: 1,
+    rangeHops: 4,
+  },
+  nuclear: {
+    name: 'Strategic Nuclear Warhead',
+    cost: { funds: 480, supplies: 120, rare: 120 },
+    unitDamage: 220,
+    moralePenalty: 55,
+    buildingDamage: 2,
+    targetRelationPenalty: -75,
+    globalRelationPenalty: -45,
+    minSiloLevel: 2,
+    rangeHops: 8,
+    requiresTech: 'nuclear_1',
   },
 };
 
@@ -335,6 +422,18 @@ export const TECH_NODES: TechNode[] = [
     researchSec: 22,
     requires: 'defense_1',
     effects: { fortBonus: 0.15 },
+  },
+  {
+    id: 'nuclear_1',
+    name: 'Strategic Warhead Program',
+    branch: 'defense',
+    tier: 2,
+    description: 'Unlocks nuclear missile launches from Lv.2+ Missile Silos.',
+    costFunds: 420,
+    costRare: 95,
+    researchSec: 28,
+    requires: 'defense_2',
+    effects: { unlocksNuclear: true },
   },
 ];
 

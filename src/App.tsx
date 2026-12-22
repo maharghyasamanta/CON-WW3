@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DEFAULT_BOT_ASSIGNMENTS } from './game/ai';
 import { tacticalAudio } from './game/audio';
 import {
+  assignOfficer,
   clearCampaignSave,
   createInitialGameState,
   issueMoveOrder,
   issueStackMoveOrder,
+  launchMissile,
   loadCampaign,
+  recruitOfficer,
   saveCampaign,
   sendTribute,
   setDiplomacy,
@@ -14,14 +18,17 @@ import {
   startResearch,
   stepSimulation,
 } from './game/engine';
-import { ARENA_LIST, DEFAULT_ARENA_ID, DEFAULT_PLAYER_FACTION, PROVINCE_MAP } from './game/mapData';
+import { ARENA_LIST, DEFAULT_ARENA_ID, DEFAULT_PLAYER_FACTION, PLAYABLE_FACTIONS, PROVINCE_MAP } from './game/mapData';
 import {
   ArenaId,
+  BotStrategyId,
   BuildingType,
   DiplomaticStatus,
   FactionId,
+  GameMode,
   GameSpeed,
   GameState,
+  MissileKind,
   UnitType,
 } from './game/types';
 import { CommandDrawers } from './components/CommandDrawers';
@@ -41,6 +48,14 @@ export default function App() {
   const [commanderName, setCommanderName] = useState('Commander');
   const [selectedFaction, setSelectedFaction] = useState<FactionId>(DEFAULT_PLAYER_FACTION);
   const [selectedArena, setSelectedArena] = useState<ArenaId>(DEFAULT_ARENA_ID);
+  const [gameMode, setGameMode] = useState<GameMode>('campaign');
+  const [botAssignments, setBotAssignments] = useState<Record<FactionId, BotStrategyId>>(() => {
+    const map: Record<FactionId, BotStrategyId> = {};
+    for (const fid of PLAYABLE_FACTIONS) {
+      map[fid] = DEFAULT_BOT_ASSIGNMENTS[fid] ?? 'standard';
+    }
+    return map;
+  });
   const lastSpeedRef = useRef<1 | 4 | 10>(1);
   const [hasSavedGame, setHasSavedGame] = useState(() => loadCampaign() !== null);
   const [muted, setMuted] = useState(false);
@@ -136,12 +151,16 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [syncUi]);
 
-  const startNewCampaign = useCallback((overrideFaction?: FactionId) => {
+  const startNewCampaign = useCallback((overrideFaction?: FactionId, overrideMode?: GameMode) => {
     const factionToStart = overrideFaction ?? selectedFaction;
+    const modeToStart = overrideMode ?? gameMode;
     const arenaDef = ARENA_LIST.find((a) => a.id === selectedArena) ?? ARENA_LIST[0];
     const startSpeed: GameSpeed = arenaDef.speed;
     lastSpeedRef.current = arenaDef.speed;
-    const fresh = createInitialGameState(factionToStart, commanderName, startSpeed);
+    const fresh = createInitialGameState(factionToStart, commanderName, startSpeed, {
+      gameMode: modeToStart,
+      botAssignments,
+    });
     fresh.phase = 'playing';
     stateRef.current = fresh;
     document.body.dataset.state = 'playing';
@@ -152,7 +171,7 @@ export default function App() {
     tacticalAudio.playSelect();
     (document.activeElement as HTMLElement | null)?.blur?.();
     syncUi();
-  }, [commanderName, selectedArena, selectedFaction, syncUi]);
+  }, [botAssignments, commanderName, gameMode, selectedArena, selectedFaction, syncUi]);
 
   const resumeSavedCampaign = useCallback(() => {
     const saved = loadCampaign();
@@ -332,6 +351,52 @@ export default function App() {
     [showToast, syncUi]
   );
 
+  const handleLaunchMissile = useCallback(
+    (fromProvId: string, targetProvId: string, kind: MissileKind) => {
+      const res = launchMissile(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        fromProvId,
+        targetProvId,
+        kind
+      );
+      if (res.ok) tacticalAudio.playCombat(true);
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleRecruitOfficer = useCallback(
+    (officerId: string, provinceId: string) => {
+      const res = recruitOfficer(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        officerId,
+        provinceId
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleAssignOfficer = useCallback(
+    (officerId: string, provinceId: string) => {
+      const res = assignOfficer(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        officerId,
+        provinceId
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
   const handleFocusProvince = useCallback(
     (provinceId?: string) => {
       if (!provinceId) return;
@@ -372,11 +437,17 @@ export default function App() {
           commanderName={commanderName}
           selectedFaction={selectedFaction}
           selectedArena={selectedArena}
+          gameMode={gameMode}
+          botAssignments={botAssignments}
           hasSavedGame={hasSavedGame}
           onNameChange={setCommanderName}
           onFactionChange={setSelectedFaction}
           onArenaChange={setSelectedArena}
-          onStartNew={startNewCampaign}
+          onGameModeChange={setGameMode}
+          onBotAssignmentChange={(fid, botId) =>
+            setBotAssignments((prev) => ({ ...prev, [fid]: botId }))
+          }
+          onStartNew={() => startNewCampaign()}
           onResumeSaved={resumeSavedCampaign}
         />
       ) : (
@@ -415,7 +486,7 @@ export default function App() {
               document.body.dataset.state = 'paused';
               syncUi();
             }}
-            onRestart={() => startNewCampaign(stateRef.current.playerFaction)}
+            onRestart={() => startNewCampaign(stateRef.current.playerFaction, stateRef.current.gameMode)}
             onToggleMapMode={setMapMode}
             onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? 'none' : d))}
             onJumpToEvent={handleFocusProvince}
@@ -429,6 +500,7 @@ export default function App() {
             onSelectUnit={handleSelectUnit}
             onOrderMove={handleOrderMove}
             onOrderStackMove={handleOrderStackMove}
+            onLaunchMissile={handleLaunchMissile}
             onClose={() => {
               stateRef.current.selectedProvinceId = null;
               stateRef.current.selectedUnitId = null;
@@ -436,7 +508,7 @@ export default function App() {
             }}
           />
 
-          {/* Research, Diplomacy & AI Command Drawers */}
+          {/* Research, Diplomacy, Officers & AI Command Drawers */}
           <CommandDrawers
             activeDrawer={activeDrawer}
             gameState={gameState}
@@ -444,6 +516,8 @@ export default function App() {
             onStartResearch={handleStartResearch}
             onSetDiplomacy={handleSetDiplomacy}
             onSendTribute={handleSendTribute}
+            onRecruitOfficer={handleRecruitOfficer}
+            onAssignOfficer={handleAssignOfficer}
             onFocusProvince={handleFocusProvince}
           />
 
@@ -467,7 +541,7 @@ export default function App() {
               document.body.dataset.state = 'playing';
               syncUi();
             }}
-            onRestart={() => startNewCampaign(stateRef.current.playerFaction)}
+            onRestart={() => startNewCampaign(stateRef.current.playerFaction, stateRef.current.gameMode)}
             onReturnTitle={() => {
               stateRef.current.phase = 'title';
               document.body.dataset.state = 'title';

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Award,
   Brain,
   FlaskConical,
   Globe,
@@ -13,14 +14,22 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { computeVisibleProvinces } from '../game/ai';
 import {
   INTEL_CORPUS,
   NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
+  PROVINCE_DEFS,
   PROVINCE_MAP,
   TECH_NODES,
   getFactionDef,
 } from '../game/mapData';
+import {
+  OFFICER_DEFS,
+  OFFICER_MAX_LEVEL,
+  getOfficerBonusValue,
+  getOfficerXpForNextLevel,
+} from '../game/officers';
 import { formatDuration, getGlobalRankings, getVictoryPoints } from '../game/rules';
 import { startGenieWorld, GenieWorldHandle } from '../game/genieClient';
 import { DiplomaticStatus, FactionId, GameState } from '../game/types';
@@ -33,6 +42,8 @@ interface CommandDrawersProps {
   onStartResearch: (techId: string) => void;
   onSetDiplomacy: (target: FactionId, status: DiplomaticStatus) => void;
   onSendTribute: (target: FactionId) => void;
+  onRecruitOfficer: (officerId: string, provinceId: string) => void;
+  onAssignOfficer: (officerId: string, provinceId: string) => void;
   onFocusProvince: (provinceId: string) => void;
 }
 
@@ -45,9 +56,12 @@ export function CommandDrawers({
   onStartResearch,
   onSetDiplomacy,
   onSendTribute,
+  onRecruitOfficer,
+  onAssignOfficer,
   onFocusProvince,
 }: CommandDrawersProps) {
   const [intelTab, setIntelTab] = useState<IntelTab>('tactical');
+  const [officerTargetProv, setOfficerTargetProv] = useState<string>('');
 
   // Tactical (gemini-3.5-flash-lite)
   const [tacticalPrompt, setTacticalPrompt] = useState('What should I prioritize next turn?');
@@ -99,12 +113,19 @@ export function CommandDrawers({
   const nation = gameState.nations[gameState.playerFaction];
 
   const buildTheaterSnapshot = () => {
+    const visibleIds =
+      gameState.gameMode === 'spectator'
+        ? null
+        : computeVisibleProvinces(gameState, gameState.playerFaction);
     const myProvs = Object.values(gameState.provinces)
       .filter((p) => p.owner === gameState.playerFaction)
       .map((p) => PROVINCE_MAP[p.id]?.name);
     const myUnits = gameState.units.filter((u) => u.owner === gameState.playerFaction);
-    const enemyUnits = gameState.units.filter(
-      (u) => u.owner !== gameState.playerFaction && u.owner !== NEUTRAL_FACTION_ID
+    const visibleEnemyUnits = gameState.units.filter(
+      (u) =>
+        u.owner !== gameState.playerFaction &&
+        u.owner !== NEUTRAL_FACTION_ID &&
+        (visibleIds === null || visibleIds.has(u.provinceId))
     );
     return {
       day: gameState.day,
@@ -119,7 +140,7 @@ export function CommandDrawers({
       },
       provincesOwned: myProvs,
       friendlyUnits: myUnits.length,
-      rivalUnits: enemyUnits.length,
+      visibleRivalUnits: visibleEnemyUnits.length,
       wars: Object.entries(nation.diplomacy)
         .filter(([, st]) => st === 'war')
         .map(([fid]) => getFactionDef(fid).name),
@@ -288,7 +309,9 @@ export function CommandDrawers({
             ? 'Research Tree'
             : activeDrawer === 'diplomacy'
               ? 'Diplomacy'
-              : 'Intelligence and AI Command'
+              : activeDrawer === 'officers'
+                ? 'Special Officers'
+                : 'Intelligence and AI Command'
       }
       className="pointer-events-auto fixed right-2.5 top-16 bottom-14 z-30 flex w-[calc(100vw-20px)] max-w-[400px] flex-col overflow-hidden rounded-lg border border-sky-200/30 shadow-2xl"
       style={{ backgroundColor: 'rgba(11, 24, 36, 0.96)' }}
@@ -299,6 +322,7 @@ export function CommandDrawers({
           {activeDrawer === 'news' && <Newspaper className="h-4 w-4 text-amber-300" />}
           {activeDrawer === 'research' && <FlaskConical className="h-4 w-4 text-sky-400" />}
           {activeDrawer === 'diplomacy' && <Handshake className="h-4 w-4 text-amber-400" />}
+          {activeDrawer === 'officers' && <Award className="h-4 w-4 text-amber-300" />}
           {activeDrawer === 'intel' && <Brain className="h-4 w-4 text-emerald-400" />}
           <h2 className="font-display text-lg font-bold tracking-wide text-white">
             {activeDrawer === 'news'
@@ -307,7 +331,9 @@ export function CommandDrawers({
                 ? 'Military Research'
                 : activeDrawer === 'diplomacy'
                   ? 'Foreign Diplomacy'
-                  : 'Intel & Command AI'}
+                  : activeDrawer === 'officers'
+                    ? 'Special Officer Corps'
+                    : 'Intel & Command AI'}
           </h2>
         </div>
         <button
@@ -366,7 +392,11 @@ export function CommandDrawers({
                               <span className="font-semibold text-white truncate max-w-[118px]">
                                 {fDef.shortName}
                               </span>
-                              {!isPlayer && (
+                              {gameState.gameMode === 'spectator' && row.botId ? (
+                                <span className="font-mono-nums text-[9px] uppercase text-sky-300">
+                                  {row.botId}
+                                </span>
+                              ) : !isPlayer ? (
                                 <span
                                   className={`text-[9px] uppercase ${
                                     row.statusVsPlayer === 'war'
@@ -378,7 +408,7 @@ export function CommandDrawers({
                                 >
                                   {row.statusVsPlayer}
                                 </span>
-                              )}
+                              ) : null}
                             </div>
                           </td>
                           <td className="px-2 py-1.5 text-right font-mono-nums font-bold text-amber-300">
@@ -608,6 +638,144 @@ export function CommandDrawers({
             })}
           </div>
         )}
+
+        {/* SPECIAL OFFICERS DRAWER */}
+        {activeDrawer === 'officers' && (() => {
+          const ownedProvs = PROVINCE_DEFS.filter(
+            (p) => !p.isSea && gameState.provinces[p.id]?.owner === gameState.playerFaction
+          );
+          const fallbackProv =
+            (gameState.selectedProvinceId &&
+              ownedProvs.some((p) => p.id === gameState.selectedProvinceId) &&
+              gameState.selectedProvinceId) ||
+            ownedProvs[0]?.id ||
+            '';
+          const effectiveProv = ownedProvs.some((p) => p.id === officerTargetProv)
+            ? officerTargetProv
+            : fallbackProv;
+
+          return (
+            <div className="space-y-3">
+              <div className="rounded-md border border-slate-700/80 bg-slate-900/60 p-2.5">
+                <label
+                  htmlFor="officer-sector"
+                  className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+                >
+                  Target Assignment Sector
+                </label>
+                <select
+                  id="officer-sector"
+                  value={effectiveProv}
+                  onChange={(e) => setOfficerTargetProv(e.target.value)}
+                  className="w-full rounded border border-slate-600 bg-slate-950 px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-400"
+                >
+                  {ownedProvs.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Each fictional officer grants one sector bonus and levels up (1–{OFFICER_MAX_LEVEL}) through combat and service.
+                </p>
+              </div>
+
+              {OFFICER_DEFS.map((oDef) => {
+                const hired = (gameState.officers ?? []).find((o) => o.id === oDef.id);
+                const ownedByMe = hired && hired.owner === gameState.playerFaction;
+                const affordable =
+                  nation.resources.funds >= oDef.costFunds && nation.resources.rare >= oDef.costRare;
+                const nextXp = hired ? getOfficerXpForNextLevel(hired.level) : 100;
+                const xpPct =
+                  hired && hired.level < OFFICER_MAX_LEVEL
+                    ? Math.min(100, Math.round((hired.xp / Math.max(1, nextXp)) * 100))
+                    : 100;
+
+                return (
+                  <div
+                    key={oDef.id}
+                    className={`rounded-md border p-3 space-y-1.5 ${
+                      ownedByMe
+                        ? 'border-amber-400/45 bg-amber-950/20'
+                        : 'border-slate-700/75 bg-slate-900/55'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-white">
+                          {oDef.callsign}{' '}
+                          <span className="font-normal text-slate-400">· {oDef.name}</span>
+                        </div>
+                        <div className="text-[10px] uppercase tracking-wider text-sky-300">
+                          {oDef.bonusKind} bonus · +{Math.round(oDef.bonusPerLevel * 100)}% / lvl
+                        </div>
+                      </div>
+                      {ownedByMe ? (
+                        <span className="rounded bg-amber-400/20 px-1.5 py-0.5 font-mono-nums text-[10px] font-bold text-amber-300">
+                          Lv.{hired.level}
+                        </span>
+                      ) : (
+                        <span className="font-mono-nums text-[10px] text-emerald-300">
+                          ${oDef.costFunds} · {oDef.costRare}R
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-300">{oDef.description}</p>
+
+                    {ownedByMe ? (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span>
+                            Stationed: {PROVINCE_MAP[hired.provinceId]?.name ?? hired.provinceId}
+                          </span>
+                          <span className="font-mono-nums text-emerald-300">
+                            +{Math.round(getOfficerBonusValue(hired) * 100)}% active
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded bg-slate-800">
+                          <div className="h-full bg-amber-400" style={{ width: `${xpPct}%` }} />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!effectiveProv || hired.provinceId === effectiveProv}
+                          onClick={() => onAssignOfficer(oDef.id, effectiveProv)}
+                          className="w-full rounded border border-amber-400/45 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-950/50 disabled:opacity-45 cursor-pointer"
+                        >
+                          {hired.provinceId === effectiveProv
+                            ? 'Stationed Here'
+                            : `Relocate to ${PROVINCE_MAP[effectiveProv]?.name ?? 'Sector'}`}
+                        </button>
+                      </div>
+                    ) : hired ? (
+                      <div className="pt-1 text-[10px] text-slate-400">
+                        Serving with {getFactionDef(hired.owner).name}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          gameState.gameMode === 'spectator' || !effectiveProv || !affordable
+                        }
+                        onClick={() => onRecruitOfficer(oDef.id, effectiveProv)}
+                        className={`mt-1 w-full rounded px-3 py-1.5 text-[11px] font-semibold ${
+                          gameState.gameMode !== 'spectator' && effectiveProv && affordable
+                            ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer'
+                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {gameState.gameMode === 'spectator'
+                          ? 'Spectator Mode (Read-Only)'
+                          : affordable
+                            ? `Commission to ${PROVINCE_MAP[effectiveProv]?.name ?? 'Sector'}`
+                            : 'Insufficient Funds or Rare'}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         {/* INTEL & AI COMMAND CENTER */}
         {activeDrawer === 'intel' && (

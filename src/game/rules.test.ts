@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SAVE_SCHEMA_VERSION,
+  assignOfficer,
   createInitialGameState,
   issueMoveOrder,
   issueStackMoveOrder,
+  launchMissile,
+  migrateCampaignSave,
+  recruitOfficer,
   setDiplomacy,
   startRecruiting,
   startResearch,
@@ -17,14 +22,27 @@ import {
   findBestCombatTarget,
   findRoute,
   formatDuration,
+  getAntiAirInterceptChance,
   getCoalitionVictoryPoints,
   getGlobalRankings,
   getNationIncomePerHour,
+  getProvinceIncomePerHour,
   getRangedTargetProvinces,
+  getSpectatorStandings,
+  getSpectatorWinner,
   getVictoryPoints,
   isHostile,
 } from './rules';
-import { computeAiActions } from './ai';
+import {
+  awardOfficerXp,
+  getOfficerBonusValue,
+} from './officers';
+import {
+  BOT_STRATEGIES,
+  buildCountryPerception,
+  computeAiActions,
+  createEmptyBotMemory,
+} from './ai';
 import {
   ARENA_LIST,
   COUNTRY_LIST,
@@ -192,11 +210,11 @@ test('combat math applies rock-paper-scissors bonus and fortifications', () => {
   const inf = state.units.find((u) => u.type === 'infantry' && u.owner === 'pakistan')!;
   const openDmg = computeAttackDamage(tank, inf, state.nations.india, state.nations.pakistan, {
     ...state.provinces.pak_islamabad,
-    buildings: { industry: 0, airbase: 0, navalbase: 0, fort: 0 },
+    buildings: { industry: 0, airbase: 0, navalbase: 0, fort: 0, antiair: 0, silo: 0 },
   });
   const fortDmg = computeAttackDamage(tank, inf, state.nations.india, state.nations.pakistan, {
     ...state.provinces.pak_islamabad,
-    buildings: { industry: 0, airbase: 0, navalbase: 0, fort: 3 },
+    buildings: { industry: 0, airbase: 0, navalbase: 0, fort: 3, antiair: 0, silo: 0 },
   });
   assert.ok(fortDmg < openDmg, 'Bunkers should mitigate incoming attack damage');
 });
@@ -397,4 +415,272 @@ test('formatDuration formats seconds, minutes, and hours cleanly', () => {
   assert.equal(formatDuration(120), '2m');
   assert.equal(formatDuration(3600), '1h');
   assert.equal(formatDuration(5400), '1h 30m');
+});
+
+test('Stage 5 perception hides distant enemy units, buildings, and production queues', () => {
+  const state = createInitialGameState('india', 'FogTest');
+  // Place a secret enemy unit far from Pakistan's borders and queue a building in Beijing
+  state.provinces.chn_beijing.productionQueue.push({
+    id: 'secret_q',
+    kind: 'building',
+    buildingType: 'industry',
+    remainingSec: 50,
+    totalSec: 50,
+  });
+
+  const pakView = buildCountryPerception(state, 'pakistan', createEmptyBotMemory());
+
+  // Pakistan can see its own capital and direct border provinces
+  assert.equal(pakView.provinces.pak_islamabad.isVisible, true);
+  assert.equal(pakView.provinces.pak_islamabad.productionQueueLen, 0);
+  assert.equal(pakView.provinces.ind_delhi.isVisible, true);
+
+  // Pakistan CANNOT see distant inland/eastern provinces or their owners, buildings, queues, or units
+  for (const hiddenId of ['ind_odisha', 'chn_beijing', 'chn_east', 'mmr_yangon', 'bgd_dhaka']) {
+    assert.equal(pakView.provinces[hiddenId].isVisible, false, `${hiddenId} should be fogged`);
+    assert.equal(pakView.provinces[hiddenId].owner, null);
+    assert.equal(pakView.provinces[hiddenId].buildings, null);
+    assert.equal(pakView.provinces[hiddenId].productionQueueLen, null);
+  }
+
+  for (const enemy of pakView.visibleEnemyUnits) {
+    assert.ok(
+      pakView.visibleProvinceIds.has(enemy.provinceId),
+      `Leaked hidden enemy unit in ${enemy.provinceId}`
+    );
+  }
+  assert.ok(
+    !pakView.visibleEnemyUnits.some((u) => u.provinceId === 'ind_odisha' || u.provinceId === 'chn_beijing'),
+    'Must not expose units stationed far beyond Pakistan sightlines'
+  );
+});
+
+test('Stage 5 MAHARGHYA and KULDEEP bots produce distinct strategic decisions', () => {
+  assert.ok(BOT_STRATEGIES.maharghya && BOT_STRATEGIES.kuldeep && BOT_STRATEGIES.standard);
+
+  // KULDEEP starts with economy-first research (defense_1) and builds industry before military
+  const kState = createInitialGameState('india', 'KuldeepTest');
+  const kMem = createEmptyBotMemory();
+  const kActs = computeAiActions(kState, 'china', () => 0.1, 'kuldeep', kMem);
+  assert.ok(kActs.some((a) => a.kind === 'research' && a.techId === 'defense_1'));
+  const kBuild = kActs.find((a) => a.kind === 'build');
+  assert.equal(kBuild?.buildingType, 'industry', 'KULDEEP should prioritize industry ramp early');
+
+  // MAHARGHYA adapts research when sighting memory in a fogged province shows hostile air power
+  const mState = createInitialGameState('india', 'MaharghyaTest');
+  const mMem = createEmptyBotMemory();
+  mMem.enemySightings.air_s1 = {
+    unitId: 'air_s1',
+    type: 'bomber',
+    owner: 'india',
+    provinceId: 'ind_odisha',
+    hp: 100,
+    maxHp: 115,
+    hourSeen: 0,
+  };
+  mMem.enemySightings.air_s2 = {
+    unitId: 'air_s2',
+    type: 'fighter',
+    owner: 'india',
+    provinceId: 'ind_odisha',
+    hp: 95,
+    maxHp: 105,
+    hourSeen: 0,
+  };
+  const mActs = computeAiActions(mState, 'pakistan', () => 0.1, 'maharghya', mMem);
+  assert.ok(
+    mActs.some((a) => a.kind === 'research' && a.techId === 'air_1'),
+    'MAHARGHYA should counter observed enemy air power with air_1'
+  );
+});
+
+test('Stage 5 AI runs strictly once per game hour, not between hour ticks', () => {
+  const state = createInitialGameState('india', 'HourlyAi');
+  state.phase = 'playing';
+  // Ensure nobody starts active research
+  for (const n of Object.values(state.nations)) {
+    n.tech.activeId = null;
+  }
+
+  // Step well inside hour 0 (no game hour boundary crossed)
+  state.speed = 1;
+  for (let i = 0; i < 100; i++) {
+    stepSimulation(state, 0.05);
+  }
+  assert.equal(
+    state.nations.pakistan.tech.activeId,
+    null,
+    'AI should not act before the first game hour elapses'
+  );
+  assert.equal(
+    state.nations.china.tech.activeId,
+    null,
+    'AI should not act before the first game hour elapses'
+  );
+
+  // Now cross the first game-hour boundary
+  state.simTimeSec = SECONDS_PER_GAME_HOUR - 0.01;
+  stepSimulation(state, 0.05);
+  assert.ok(
+    state.nations.pakistan.tech.activeId !== null || state.nations.china.tech.activeId !== null,
+    'AI nations should initiate actions when a game hour elapses'
+  );
+});
+
+test('Stage 6 spectator mode runs AI for all countries and produces standings + winner', () => {
+  const state = createInitialGameState('india', 'Spec', 4, {
+    gameMode: 'spectator',
+    botAssignments: {
+      india: 'maharghya',
+      pakistan: 'kuldeep',
+      china: 'standard',
+    },
+  });
+  assert.equal(state.gameMode, 'spectator');
+  assert.equal(state.nations.india.botId, 'maharghya');
+  assert.equal(state.nations.pakistan.botId, 'kuldeep');
+  assert.equal(state.nations.china.botId, 'standard');
+
+  state.phase = 'playing';
+  // Ensure India AI acts in spectator mode when an hour ticks
+  const indActs = computeAiActions(state, 'india', () => 0.1);
+  assert.ok(indActs.length > 0, 'India should be AI-controlled in spectator mode');
+
+  const standings = getSpectatorStandings(state);
+  assert.equal(standings.length, PLAYABLE_FACTIONS.length);
+  assert.ok(standings[0].vp >= standings[1].vp);
+
+  state.vpTarget = 5;
+  const winner = getSpectatorWinner(state);
+  assert.equal(winner, standings[0].factionId);
+
+  stepSimulation(state, 0.05);
+  assert.equal(state.phase, 'gameover');
+  assert.equal(state.endSnapshot?.outcome, 'spectator_end');
+  assert.equal(state.endSnapshot?.winnerFactionId, winner);
+  assert.equal(state.endSnapshot?.spectatorStandings?.length, PLAYABLE_FACTIONS.length);
+});
+
+test('Stage 7 anti-air, missile silos, interception, morale, and nuclear diplomacy', () => {
+  const state = createInitialGameState('india', 'MissileTest');
+  state.phase = 'playing';
+
+  // Anti-air increases intercept chance
+  const baseChance = getAntiAirInterceptChance(state, 'pak_islamabad', 'pakistan');
+  state.provinces.pak_islamabad.buildings.antiair = 2;
+  const aaChance = getAntiAirInterceptChance(state, 'pak_islamabad', 'pakistan');
+  assert.ok(aaChance > baseChance, 'Fixed AA site must raise intercept chance');
+
+  // Set up India Lv.2 silo + resources + nuclear tech
+  state.provinces.ind_delhi.buildings.silo = 2;
+  state.nations.india.resources = { funds: 2000, supplies: 1000, fuel: 1000, manpower: 500, rare: 500 };
+  state.nations.india.tech.unlocked.push('nuclear_1');
+
+  // Interception test (rng = 0 always intercepts when chance > 0)
+  const intercepted = launchMissile(state, 'india', 'ind_delhi', 'pak_islamabad', 'conventional', () => 0);
+  assert.equal(intercepted.ok, true);
+  assert.equal(intercepted.intercepted, true);
+
+  // Direct nuclear impact test (rng = 0.99 bypasses AA)
+  const relChinaBefore = state.nations.china.relations.india;
+  const incBefore = getProvinceIncomePerHour(PROVINCE_MAP.pak_islamabad, state.provinces.pak_islamabad, state.nations.pakistan, state);
+  const nuke = launchMissile(state, 'india', 'ind_delhi', 'pak_islamabad', 'nuclear', () => 0.99);
+  assert.equal(nuke.ok, true);
+  assert.equal(nuke.intercepted, false);
+  assert.ok(state.provinces.pak_islamabad.hp < 100, 'Nuclear strike must lower province morale');
+  assert.ok(state.nations.china.relations.india < relChinaBefore, 'Nuclear strike must incur global diplomatic penalty');
+  assert.equal(state.nations.india.nukesLaunched, 1);
+
+  const incAfter = getProvinceIncomePerHour(PROVINCE_MAP.pak_islamabad, state.provinces.pak_islamabad, state.nations.pakistan, state);
+  assert.ok(incAfter.funds < incBefore.funds, 'Reduced morale must reduce province income');
+});
+
+test('Stage 8 special officers grant one bonus and level up cleanly', () => {
+  const state = createInitialGameState('india', 'OfficerTest');
+  state.nations.india.resources.funds = 1000;
+  state.nations.india.resources.rare = 200;
+
+  const rec = recruitOfficer(state, 'india', 'thunderhead', 'ind_delhi');
+  assert.equal(rec.ok, true);
+  const officer = state.officers.find((o) => o.id === 'thunderhead')!;
+  assert.equal(officer.level, 1);
+
+  const indTank = state.units.find((u) => u.owner === 'india' && u.type === 'tank' && u.provinceId === 'ind_delhi')!;
+  const pakInf = state.units.find((u) => u.owner === 'pakistan' && u.type === 'infantry')!;
+  const dmgNoOfficer = computeAttackDamage(indTank, pakInf, state.nations.india, state.nations.pakistan, state.provinces.pak_islamabad);
+  const dmgWithOfficer = computeAttackDamage(indTank, pakInf, state.nations.india, state.nations.pakistan, state.provinces.pak_islamabad, state);
+  assert.ok(dmgWithOfficer > dmgNoOfficer, 'Attack officer must boost damage from assigned sector');
+
+  // Level up via XP
+  const leveled = awardOfficerXp(officer, 120);
+  assert.equal(leveled, true);
+  assert.equal(officer.level, 2);
+  assert.ok(getOfficerBonusValue(officer) > 0.1);
+
+  // Reassign to another owned province
+  const move = assignOfficer(state, 'india', 'thunderhead', 'ind_up');
+  assert.equal(move.ok, true);
+  assert.equal(officer.provinceId, 'ind_up');
+});
+
+test('Stage 9 migrateCampaignSave upgrades legacy v1 saves cleanly', () => {
+  const base = createInitialGameState('india', 'Legacy');
+  const legacyV1: Record<string, unknown> = {
+    phase: 'playing',
+    commanderName: 'OldCmdr',
+    playerFaction: 'india',
+    simTimeSec: 120,
+    day: 2,
+    hour: 10,
+    speed: 2, // old 2x speed
+    vpTarget: 230,
+    provinces: Object.fromEntries(
+      Object.entries(base.provinces).map(([id, p]) => [
+        id,
+        {
+          id: p.id,
+          owner: p.owner,
+          hp: p.hp,
+          maxHp: p.maxHp,
+          buildings: {
+            industry: p.buildings.industry,
+            airbase: p.buildings.airbase,
+            navalbase: p.buildings.navalbase,
+            fort: p.buildings.fort,
+          },
+          captureProgress: 0,
+          capturingBy: null,
+          underAttackTimer: 0,
+          productionQueue: [],
+        },
+      ])
+    ),
+    nations: Object.fromEntries(
+      Object.entries(base.nations).map(([fid, n]) => [
+        fid,
+        {
+          id: n.id,
+          resources: n.resources,
+          tech: n.tech,
+          relations: n.relations,
+          diplomacy: n.diplomacy,
+          aiTimer: 0,
+          unitsDestroyed: n.unitsDestroyed,
+          unitsLost: n.unitsLost,
+          provincesCaptured: n.provincesCaptured,
+        },
+      ])
+    ),
+    units: base.units,
+  };
+
+  const migrated = migrateCampaignSave(legacyV1);
+  assert.ok(migrated);
+  assert.equal(migrated.saveVersion, SAVE_SCHEMA_VERSION);
+  assert.equal(migrated.gameMode, 'campaign');
+  assert.equal(migrated.speed, 4, 'Legacy speed 2 should map cleanly to 4x');
+  assert.deepEqual(migrated.officers, []);
+  assert.equal(migrated.provinces.ind_delhi.buildings.antiair, 0);
+  assert.equal(migrated.provinces.ind_delhi.buildings.silo, 0);
+  assert.ok(migrated.nations.pakistan.botId);
 });

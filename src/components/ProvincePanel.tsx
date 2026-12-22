@@ -1,19 +1,26 @@
-import { Crosshair, Shield, X } from 'lucide-react';
+import { useState } from 'react';
+import { Award, Crosshair, EyeOff, Flame, Shield, X } from 'lucide-react';
+import { computeVisibleProvinces } from '../game/ai';
 import {
   BUILDING_DEFS,
+  BUILDING_LIST,
+  MISSILE_DEFS,
+  PROVINCE_DEFS,
   PROVINCE_MAP,
   UNIT_DEFS,
   UNIT_LIST,
   getFactionDef,
 } from '../game/mapData';
+import { getOfficerBonusValue, getOfficerDef } from '../game/officers';
 import {
   canAfford,
   canRecruitUnit,
   formatDuration,
   getBuildingCost,
   getNeighborsForDomain,
+  getProvinceDistanceHops,
 } from '../game/rules';
-import { BuildingType, GameState, UnitType } from '../game/types';
+import { BuildingType, GameState, MissileKind, UnitType } from '../game/types';
 
 const UNIT_ART: Partial<Record<UnitType, string>> = {
   tank: '/src/assets/images/unit_armor_emblem_1797933769189.jpg',
@@ -28,6 +35,7 @@ interface ProvincePanelProps {
   onSelectUnit: (unitId: string) => void;
   onOrderMove: (unitId: string, targetProvinceId: string) => void;
   onOrderStackMove: (sourceProvinceId: string, targetProvinceId: string) => void;
+  onLaunchMissile: (fromProvId: string, targetProvId: string, kind: MissileKind) => void;
   onClose: () => void;
 }
 
@@ -38,8 +46,12 @@ export function ProvincePanel({
   onSelectUnit,
   onOrderMove,
   onOrderStackMove,
+  onLaunchMissile,
   onClose,
 }: ProvincePanelProps) {
+  const [missileTarget, setMissileTarget] = useState<string>('');
+  const isSpectator = gameState.gameMode === 'spectator';
+
   const selectedUnit = gameState.selectedUnitId
     ? gameState.units.find((u) => u.id === gameState.selectedUnitId)
     : null;
@@ -50,13 +62,41 @@ export function ProvincePanel({
   const pState = gameState.provinces[provId];
   if (!def || !pState) return null;
 
+  const visibleIds = isSpectator
+    ? null
+    : computeVisibleProvinces(gameState, gameState.playerFaction);
+  const isVisible = visibleIds === null || visibleIds.has(provId);
+
   const fDef = getFactionDef(pState.owner);
   const playerNation = gameState.nations[gameState.playerFaction];
-  const isOwned = pState.owner === gameState.playerFaction;
-  const unitsHere = gameState.units.filter((u) => u.provinceId === provId);
-  const friendlyStationaryHere = unitsHere.filter(
-    (u) => u.owner === gameState.playerFaction && !u.toProvinceId
+  const isOwned = !isSpectator && pState.owner === gameState.playerFaction;
+  const unitsHere = isVisible
+    ? gameState.units.filter((u) => u.provinceId === provId)
+    : [];
+  const officersHere = (gameState.officers ?? []).filter(
+    (o) => o.provinceId === provId && (isVisible || o.owner === gameState.playerFaction)
   );
+  const friendlyStationaryHere = unitsHere.filter(
+    (u) => !isSpectator && u.owner === gameState.playerFaction && !u.toProvinceId
+  );
+  const siloLvl = pState.buildings.silo ?? 0;
+  const hasNuclearTech = playerNation.tech.unlocked.includes('nuclear_1');
+  const moralePct = pState.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((pState.hp / pState.maxHp) * 100))) : 100;
+  const validMissileTargets =
+    isOwned && siloLvl >= 1
+      ? PROVINCE_DEFS.filter(
+          (p) =>
+            !p.isSea &&
+            p.id !== provId &&
+            gameState.provinces[p.id]?.owner !== gameState.playerFaction &&
+            getProvinceDistanceHops(provId, p.id) <=
+              (siloLvl >= 2 && hasNuclearTech ? MISSILE_DEFS.nuclear.rangeHops : MISSILE_DEFS.conventional.rangeHops)
+        )
+      : [];
+  const effectiveMissileTarget =
+    validMissileTargets.some((p) => p.id === missileTarget)
+      ? missileTarget
+      : validMissileTargets[0]?.id ?? '';
   const neighbors = selectedUnit
     ? getNeighborsForDomain(
         selectedUnit.toProvinceId ?? selectedUnit.provinceId,
@@ -168,8 +208,55 @@ export function ProvincePanel({
         </div>
       )}
 
+      {/* Morale Bar & Assigned Officers */}
+      {!def.isSea && !selectedUnit && (
+        <div className="mt-2 space-y-1.5">
+          {isVisible ? (
+            <div className="flex items-center gap-2 text-[10px]">
+              <span className="text-slate-400">Morale</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded bg-slate-800">
+                <div
+                  className={`h-full ${moralePct >= 70 ? 'bg-emerald-400' : moralePct >= 40 ? 'bg-amber-400' : 'bg-red-500'}`}
+                  style={{ width: `${moralePct}%` }}
+                />
+              </div>
+              <span className="font-mono-nums font-semibold text-slate-200">{moralePct}%</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 rounded border border-slate-700/80 bg-slate-900/65 px-2 py-1.5 text-[11px] text-slate-400">
+              <EyeOff className="h-3.5 w-3.5 shrink-0" />
+              <span>Out of recon range — move units closer to observe.</span>
+            </div>
+          )}
+
+          {officersHere.length > 0 && (
+            <div className="space-y-1">
+              {officersHere.map((off) => {
+                const oDef = getOfficerDef(off.id);
+                if (!oDef) return null;
+                return (
+                  <div
+                    key={off.id}
+                    className="flex items-center justify-between rounded border border-amber-400/35 bg-amber-950/25 px-2 py-1 text-[10px]"
+                  >
+                    <div className="flex items-center gap-1.5 text-amber-200 font-semibold">
+                      <Award className="h-3 w-3" />
+                      <span>{oDef.callsign}</span>
+                      <span className="font-mono-nums text-amber-300">Lv.{off.level}</span>
+                    </div>
+                    <span className="font-mono-nums text-emerald-300">
+                      +{Math.round(getOfficerBonusValue(off) * 100)}% {oDef.bonusKind}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Stationed Units */}
-      {unitsHere.length > 0 && !selectedUnit && (
+      {isVisible && unitsHere.length > 0 && !selectedUnit && (
         <div className="mt-2.5">
           <div className="mb-1 text-[11px] font-semibold text-slate-300">
             Units in Sector ({unitsHere.length})
@@ -340,7 +427,7 @@ export function ProvincePanel({
               Infrastructure
             </div>
             <div className="grid grid-cols-2 gap-1">
-              {(['industry', 'airbase', 'navalbase', 'fort'] as BuildingType[]).map((bType) => {
+              {BUILDING_LIST.map((bType) => {
                 const bDef = BUILDING_DEFS[bType];
                 const lvl = pState.buildings[bType] ?? 0;
                 const cost = getBuildingCost(bType, lvl);
@@ -372,6 +459,54 @@ export function ProvincePanel({
               })}
             </div>
           </div>
+
+          {/* Strategic Missile Launch Controls */}
+          {siloLvl >= 1 && validMissileTargets.length > 0 && (
+            <div className="rounded border border-amber-400/35 bg-amber-950/20 p-2 space-y-1.5">
+              <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-200">
+                <Flame className="h-3 w-3 text-amber-400" />
+                Missile Silo Lv.{siloLvl}
+              </div>
+              <select
+                aria-label="Missile target province"
+                value={effectiveMissileTarget}
+                onChange={(e) => setMissileTarget(e.target.value)}
+                className="w-full rounded border border-slate-600 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 outline-none focus:border-amber-400"
+              >
+                {validMissileTargets.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({getProvinceDistanceHops(provId, t.id)}h)
+                  </option>
+                ))}
+              </select>
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  disabled={!canAfford(playerNation.resources, MISSILE_DEFS.conventional.cost)}
+                  onClick={() => onLaunchMissile(provId, effectiveMissileTarget, 'conventional')}
+                  className="rounded border border-orange-400/50 bg-orange-600/80 px-2 py-1 text-[10px] font-bold text-white hover:bg-orange-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:border-slate-700 cursor-pointer"
+                >
+                  Ballistic (${MISSILE_DEFS.conventional.cost.funds})
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    siloLvl < 2 ||
+                    !hasNuclearTech ||
+                    !canAfford(playerNation.resources, MISSILE_DEFS.nuclear.cost)
+                  }
+                  onClick={() => onLaunchMissile(provId, effectiveMissileTarget, 'nuclear')}
+                  className="rounded border border-yellow-300/60 bg-amber-500 px-2 py-1 text-[10px] font-bold text-slate-950 hover:bg-yellow-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:border-slate-700 cursor-pointer"
+                >
+                  {siloLvl < 2
+                    ? 'Nuke (L2 Silo)'
+                    : !hasNuclearTech
+                      ? 'Nuke (Tech)'
+                      : `Nuclear ($${MISSILE_DEFS.nuclear.cost.funds})`}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </aside>

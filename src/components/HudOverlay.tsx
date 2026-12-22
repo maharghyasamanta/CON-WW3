@@ -1,4 +1,5 @@
 import {
+  Award,
   BrainCircuit,
   FastForward,
   FlaskConical,
@@ -21,7 +22,7 @@ import {
 } from '../game/rules';
 import { GameSpeed, GameState } from '../game/types';
 
-export type ActiveDrawer = 'none' | 'news' | 'research' | 'diplomacy' | 'intel';
+export type ActiveDrawer = 'none' | 'news' | 'research' | 'diplomacy' | 'officers' | 'intel';
 export type MapMode = 'canvas' | 'satellite';
 
 interface HudOverlayProps {
@@ -75,8 +76,9 @@ export function HudOverlay({
               style={{ backgroundColor: fDef.color }}
             />
             <div className="leading-tight">
-              <div className="font-display text-sm font-bold tracking-wide text-white whitespace-nowrap">
-                {fDef.shortName} · Day {gameState.day}
+              <div className="flex items-center gap-1.5 font-display text-sm font-bold tracking-wide text-white whitespace-nowrap">
+                <span>{gameState.gameMode === 'spectator' ? 'SPECTATOR' : fDef.shortName}</span>
+                <span>· Day {gameState.day}</span>
               </div>
               <div className="font-mono-nums text-[10px] text-sky-300">
                 {String(gameState.hour).padStart(2, '0')}:00 HRS
@@ -325,6 +327,18 @@ export function HudOverlay({
           >
             <Handshake className="h-3.5 w-3.5" />
             <span>Diplomacy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleDrawer('officers')}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              activeDrawer === 'officers'
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-200 hover:bg-slate-700/70'
+            }`}
+          >
+            <Award className="h-3.5 w-3.5" />
+            <span>Officers</span>
           </button>
           <button
             type="button"
