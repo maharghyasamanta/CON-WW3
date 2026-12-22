@@ -13,8 +13,13 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { getFactionDef } from '../game/mapData';
-import { getCoalitionVictoryPoints, getNationIncomePerHour, getVictoryPoints } from '../game/rules';
-import { GameState } from '../game/types';
+import {
+  formatDuration,
+  getCoalitionVictoryPoints,
+  getNationIncomePerHour,
+  getVictoryPoints,
+} from '../game/rules';
+import { GameSpeed, GameState } from '../game/types';
 
 export type ActiveDrawer = 'none' | 'news' | 'research' | 'diplomacy' | 'intel';
 export type MapMode = 'canvas' | 'satellite';
@@ -24,7 +29,7 @@ interface HudOverlayProps {
   muted: boolean;
   mapMode: MapMode;
   activeDrawer: ActiveDrawer;
-  onSetSpeed: (speed: 0 | 1 | 2 | 4) => void;
+  onSetSpeed: (speed: GameSpeed) => void;
   onToggleMute: () => void;
   onOpenPause: () => void;
   onRestart: () => void;
@@ -53,7 +58,7 @@ export function HudOverlay({
   const income = getNationIncomePerHour(gameState, gameState.playerFaction);
   const vpPct = Math.min(100, Math.round((vp / Math.max(1, gameState.vpTarget)) * 100));
   const latestEvent = gameState.events[0];
-  const researchRemaining = nation.tech.activeId ? Math.ceil(nation.tech.remainingSec) : null;
+  const researchRemaining = nation.tech.activeId ? formatDuration(nation.tech.remainingSec) : null;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
@@ -153,7 +158,7 @@ export function HudOverlay({
             role="group"
             aria-label="Simulation speed"
           >
-            {([0, 1, 2, 4] as const).map((spd) => {
+            {([0, 1, 4, 10] as const).map((spd) => {
               const active = gameState.speed === spd;
               return (
                 <button
@@ -172,7 +177,7 @@ export function HudOverlay({
                 >
                   {spd === 0 ? (
                     <Pause className="h-3.5 w-3.5" />
-                  ) : spd === 4 ? (
+                  ) : spd === 10 ? (
                     <FastForward className="h-3 w-3" />
                   ) : null}
                   <span>{spd === 0 ? 'Hold' : `${spd}x`}</span>
@@ -307,7 +312,7 @@ export function HudOverlay({
             }`}
           >
             <FlaskConical className="h-3.5 w-3.5" />
-            <span>{researchRemaining !== null ? `Research · ${researchRemaining}s` : 'Research'}</span>
+            <span>{researchRemaining !== null ? `Research · ${researchRemaining}` : 'Research'}</span>
           </button>
           <button
             type="button"

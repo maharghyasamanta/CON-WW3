@@ -14,6 +14,18 @@ export type TechBranch = 'armor' | 'air' | 'naval' | 'defense';
 
 export type AiDoctrine = 'expansionist' | 'naval' | 'fortified';
 
+export type GameSpeed = 0 | 1 | 4 | 10;
+
+export type ArenaId = 'standard_1x' | 'flashpoint_4x' | 'blitz_10x';
+
+export interface ArenaDef {
+  id: ArenaId;
+  name: string;
+  speed: 1 | 4 | 10;
+  paceLabel: string;
+  description: string;
+}
+
 export interface Resources {
   funds: number;
   supplies: number;
@@ -206,7 +218,7 @@ export interface GameState {
   simTimeSec: number; // total elapsed game seconds
   day: number;
   hour: number;
-  speed: 0 | 1 | 2 | 4; // 0 = paused sim
+  speed: GameSpeed; // 0 = paused sim
   vpTarget: number;
   nations: Record<FactionId, NationState>;
   provinces: Record<string, ProvinceState>;

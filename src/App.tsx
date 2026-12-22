@@ -14,8 +14,16 @@ import {
   startResearch,
   stepSimulation,
 } from './game/engine';
-import { DEFAULT_PLAYER_FACTION, PROVINCE_MAP } from './game/mapData';
-import { BuildingType, DiplomaticStatus, FactionId, GameState, UnitType } from './game/types';
+import { ARENA_LIST, DEFAULT_ARENA_ID, DEFAULT_PLAYER_FACTION, PROVINCE_MAP } from './game/mapData';
+import {
+  ArenaId,
+  BuildingType,
+  DiplomaticStatus,
+  FactionId,
+  GameSpeed,
+  GameState,
+  UnitType,
+} from './game/types';
 import { CommandDrawers } from './components/CommandDrawers';
 import { GameModals } from './components/GameModals';
 import { GoogleTheaterMap } from './components/GoogleTheaterMap';
@@ -32,6 +40,8 @@ function checkAutostart(): boolean {
 export default function App() {
   const [commanderName, setCommanderName] = useState('Commander');
   const [selectedFaction, setSelectedFaction] = useState<FactionId>(DEFAULT_PLAYER_FACTION);
+  const [selectedArena, setSelectedArena] = useState<ArenaId>(DEFAULT_ARENA_ID);
+  const lastSpeedRef = useRef<1 | 4 | 10>(1);
   const [hasSavedGame, setHasSavedGame] = useState(() => loadCampaign() !== null);
   const [muted, setMuted] = useState(false);
   const [mapMode, setMapMode] = useState<MapMode>('canvas');
@@ -128,7 +138,10 @@ export default function App() {
 
   const startNewCampaign = useCallback((overrideFaction?: FactionId) => {
     const factionToStart = overrideFaction ?? selectedFaction;
-    const fresh = createInitialGameState(factionToStart, commanderName);
+    const arenaDef = ARENA_LIST.find((a) => a.id === selectedArena) ?? ARENA_LIST[0];
+    const startSpeed: GameSpeed = arenaDef.speed;
+    lastSpeedRef.current = arenaDef.speed;
+    const fresh = createInitialGameState(factionToStart, commanderName, startSpeed);
     fresh.phase = 'playing';
     stateRef.current = fresh;
     document.body.dataset.state = 'playing';
@@ -139,7 +152,7 @@ export default function App() {
     tacticalAudio.playSelect();
     (document.activeElement as HTMLElement | null)?.blur?.();
     syncUi();
-  }, [commanderName, selectedFaction, syncUi]);
+  }, [commanderName, selectedArena, selectedFaction, syncUi]);
 
   const resumeSavedCampaign = useCallback(() => {
     const saved = loadCampaign();
@@ -187,16 +200,24 @@ export default function App() {
 
       if (e.key === ' ') {
         e.preventDefault();
-        st.speed = st.speed === 0 ? 1 : 0;
+        if (st.speed === 0) {
+          st.speed = lastSpeedRef.current;
+        } else {
+          lastSpeedRef.current = st.speed;
+          st.speed = 0;
+        }
         syncUi();
       } else if (e.key === '1') {
         st.speed = 1;
+        lastSpeedRef.current = 1;
         syncUi();
       } else if (e.key === '2') {
-        st.speed = 2;
+        st.speed = 4;
+        lastSpeedRef.current = 4;
         syncUi();
       } else if (e.key === '3') {
-        st.speed = 4;
+        st.speed = 10;
+        lastSpeedRef.current = 10;
         syncUi();
       } else if (e.key.toLowerCase() === 'm') {
         setMuted(tacticalAudio.toggleMute());
@@ -350,9 +371,11 @@ export default function App() {
         <TitleScreen
           commanderName={commanderName}
           selectedFaction={selectedFaction}
+          selectedArena={selectedArena}
           hasSavedGame={hasSavedGame}
           onNameChange={setCommanderName}
           onFactionChange={setSelectedFaction}
+          onArenaChange={setSelectedArena}
           onStartNew={startNewCampaign}
           onResumeSaved={resumeSavedCampaign}
         />
@@ -383,6 +406,7 @@ export default function App() {
             activeDrawer={activeDrawer}
             onSetSpeed={(spd) => {
               stateRef.current.speed = spd;
+              if (spd !== 0) lastSpeedRef.current = spd;
               syncUi();
             }}
             onToggleMute={() => setMuted(tacticalAudio.toggleMute())}

@@ -36,6 +36,7 @@ import {
   DiplomaticStatus,
   FactionId,
   GameEvent,
+  GameSpeed,
   GameState,
   NationState,
   ProvinceState,
@@ -129,7 +130,8 @@ function spawnUnit(
 
 export function createInitialGameState(
   playerFaction: FactionId = DEFAULT_PLAYER_FACTION,
-  commanderName = 'Commander'
+  commanderName = 'Commander',
+  initialSpeed: GameSpeed = 1
 ): GameState {
   const safePlayerFaction = PLAYABLE_FACTIONS.includes(playerFaction)
     ? playerFaction
@@ -237,7 +239,7 @@ export function createInitialGameState(
     simTimeSec: 0,
     day: 1,
     hour: 6,
-    speed: 1,
+    speed: initialSpeed,
     vpTarget: VP_TARGET,
     nations,
     provinces,
@@ -573,29 +575,32 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
   state.day = 1 + Math.floor(totalHours / 24);
   state.hour = totalHours % 24;
 
-  // 1. Resource income every game hour tick
-  if (newHourIndex > prevHourIndex) {
-    for (const pState of Object.values(state.provinces)) {
-      if (pState.owner === NEUTRAL_FACTION_ID) continue;
-      const def = PROVINCE_MAP[pState.id];
-      if (!def || def.isSea) continue;
-      const nation = state.nations[pState.owner];
-      if (!nation) continue;
-      const inc = getProvinceIncomePerHour(def, pState, nation);
-      nation.resources.funds += inc.funds;
-      nation.resources.supplies += inc.supplies;
-      nation.resources.fuel += inc.fuel;
-      nation.resources.manpower += inc.manpower;
-      nation.resources.rare += inc.rare;
-    }
+  // 1. Resource income & repair tick for EVERY elapsed game hour (handles 4x/10x & dt spikes cleanly)
+  const hoursPassed = newHourIndex - prevHourIndex;
+  if (hoursPassed > 0) {
+    for (let h = 0; h < hoursPassed; h++) {
+      for (const pState of Object.values(state.provinces)) {
+        if (pState.owner === NEUTRAL_FACTION_ID) continue;
+        const def = PROVINCE_MAP[pState.id];
+        if (!def || def.isSea) continue;
+        const nation = state.nations[pState.owner];
+        if (!nation) continue;
+        const inc = getProvinceIncomePerHour(def, pState, nation);
+        nation.resources.funds += inc.funds;
+        nation.resources.supplies += inc.supplies;
+        nation.resources.fuel += inc.fuel;
+        nation.resources.manpower += inc.manpower;
+        nation.resources.rare += inc.rare;
+      }
 
-    // Friendly garrison repair & unit regeneration when stationed on friendly territory
-    for (const unit of state.units) {
-      if (unit.hp >= unit.maxHp) continue;
-      const pState = state.provinces[unit.provinceId];
-      if (!pState || pState.owner !== unit.owner || pState.underAttackTimer > 0) continue;
-      const bonus = pState.buildings.fort > 0 ? 1.5 : 0;
-      unit.hp = Math.min(unit.maxHp, unit.hp + 2.5 + bonus);
+      // Friendly garrison repair & unit regeneration when stationed on friendly territory
+      for (const unit of state.units) {
+        if (unit.hp >= unit.maxHp) continue;
+        const pState = state.provinces[unit.provinceId];
+        if (!pState || pState.owner !== unit.owner || pState.underAttackTimer > 0) continue;
+        const bonus = pState.buildings.fort > 0 ? 1.5 : 0;
+        unit.hp = Math.min(unit.maxHp, unit.hp + 2.5 + bonus);
+      }
     }
 
     // Periodic sonar pings from submarines
@@ -715,15 +720,17 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         }
 
         if (unit.moveProgress >= 1) {
+          const overflow = unit.moveProgress - 1;
           unit.provinceId = unit.toProvinceId;
           unit.fromProvinceId = null;
-          unit.moveProgress = 0;
           if (unit.path.length > 0) {
             const nextId = unit.path.shift()!;
             unit.fromProvinceId = unit.provinceId;
             unit.toProvinceId = nextId;
+            unit.moveProgress = Math.min(0.95, overflow);
           } else {
             unit.toProvinceId = null;
+            unit.moveProgress = 0;
           }
         }
       }

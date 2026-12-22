@@ -21,7 +21,7 @@ import {
   TECH_NODES,
   getFactionDef,
 } from '../game/mapData';
-import { getGlobalRankings, getVictoryPoints } from '../game/rules';
+import { formatDuration, getGlobalRankings, getVictoryPoints } from '../game/rules';
 import { startGenieWorld, GenieWorldHandle } from '../game/genieClient';
 import { DiplomaticStatus, FactionId, GameState } from '../game/types';
 import { ActiveDrawer } from './HudOverlay';
@@ -448,7 +448,7 @@ export function CommandDrawers({
               <div className="rounded-md border border-sky-400/40 bg-sky-950/40 p-3">
                 <div className="flex items-center justify-between font-semibold text-sky-200">
                   <span>{TECH_NODES.find((t) => t.id === nation.tech.activeId)?.name}</span>
-                  <span className="font-mono-nums">{Math.ceil(nation.tech.remainingSec)}s</span>
+                  <span className="font-mono-nums">{formatDuration(nation.tech.remainingSec)}</span>
                 </div>
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-slate-800">
                   <div
@@ -508,7 +508,7 @@ export function CommandDrawers({
                         : nation.tech.activeId
                           ? 'Research Slot Busy'
                           : affordable
-                            ? `Start Research (${node.researchSec}s)`
+                            ? `Start Research (${formatDuration(node.researchSec)})`
                             : 'Insufficient Funds or Rare'}
                     </button>
                   )}

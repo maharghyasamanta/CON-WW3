@@ -1,16 +1,18 @@
 import { useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
-import { PLAYABLE_FACTIONS, getFactionDef } from '../game/mapData';
-import { FactionId } from '../game/types';
+import { ARENA_LIST, PLAYABLE_FACTIONS, getFactionDef } from '../game/mapData';
+import { ArenaId, FactionId } from '../game/types';
 
 const TITLE_KEY_ART = '/src/assets/images/title_key_art_1797933769461.jpg';
 
 interface TitleScreenProps {
   commanderName: string;
   selectedFaction: FactionId;
+  selectedArena: ArenaId;
   hasSavedGame: boolean;
   onNameChange: (name: string) => void;
   onFactionChange: (faction: FactionId) => void;
+  onArenaChange: (arena: ArenaId) => void;
   onStartNew: () => void;
   onResumeSaved: () => void;
 }
@@ -18,9 +20,11 @@ interface TitleScreenProps {
 export function TitleScreen({
   commanderName,
   selectedFaction,
+  selectedArena,
   hasSavedGame,
   onNameChange,
   onFactionChange,
+  onArenaChange,
   onStartNew,
   onResumeSaved,
 }: TitleScreenProps) {
@@ -59,16 +63,16 @@ export function TitleScreen({
       </div>
 
       {/* Center Command Emblem & Launch Panel */}
-      <main className="relative z-10 flex h-full w-full flex-col items-center justify-center px-4 pb-12 pt-6">
+      <main className="relative z-10 flex h-full w-full flex-col items-center justify-center px-4 pb-10 pt-14">
         <div
-          className="relative flex w-full max-w-[480px] flex-col items-center rounded-xl border border-sky-200/35 px-6 pb-5 pt-24 shadow-2xl"
+          className="relative flex w-full max-w-[480px] flex-col items-center rounded-xl border border-sky-200/35 px-6 pb-5 pt-[126px] shadow-2xl"
           style={{
             background: 'linear-gradient(180deg, rgba(22, 46, 66, 0.94) 0%, rgba(13, 28, 42, 0.97) 100%)',
             boxShadow: '0 24px 64px rgba(0,0,0,0.65), 0 0 0 1px rgba(125,211,252,0.18)',
           }}
         >
           {/* Iconic Circular Radar / Crest Lockup overlapping top edge */}
-          <div className="absolute -top-24 left-1/2 -translate-x-1/2">
+          <div className="absolute -top-[100px] left-1/2 -translate-x-1/2">
             <svg
               width="210"
               height="210"
@@ -148,6 +152,46 @@ export function TitleScreen({
                 placeholder="Commander"
                 className="w-full rounded-md border border-slate-300/60 bg-slate-100 px-3.5 py-2.5 text-center text-sm font-semibold text-slate-900 placeholder-slate-500 outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               />
+            </div>
+
+            {/* Arena Type Selector */}
+            <div>
+              <div className="mb-1.5 text-center font-display text-xs font-semibold tracking-wider text-slate-300">
+                Select Arena Type
+              </div>
+              <div
+                className="grid grid-cols-3 gap-1.5"
+                role="radiogroup"
+                aria-label="Select Arena Type"
+              >
+                {ARENA_LIST.map((arena) => {
+                  const active = arena.id === selectedArena;
+                  return (
+                    <button
+                      key={arena.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => onArenaChange(arena.id)}
+                      className={`rounded-md border px-2 py-1.5 text-center transition-colors cursor-pointer ${
+                        active
+                          ? 'border-sky-300 bg-sky-500/25 text-white'
+                          : 'border-slate-500/40 bg-slate-900/50 text-slate-300 hover:border-slate-400/70 hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold leading-tight whitespace-nowrap">
+                        {arena.name}
+                      </div>
+                      <div className="mt-0.5 font-mono-nums text-[10px] text-sky-300/90">
+                        {arena.paceLabel}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-center text-[11px] leading-snug text-slate-300/85">
+                Theater: South &amp; East Asia (India-POV · 10 Nations · 41 Provinces · Player vs AI)
+              </p>
             </div>
 
             {/* Faction Selector */}

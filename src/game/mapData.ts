@@ -1,5 +1,7 @@
 import southAsiaGeoRaw from './southAsiaGeo.json';
 import {
+  ArenaDef,
+  ArenaId,
   BuildingType,
   IntelCorpusEntry,
   ProvinceDef,
@@ -50,7 +52,34 @@ export interface SouthAsiaGeoData {
 export const GEO_DATA = southAsiaGeoRaw as unknown as SouthAsiaGeoData;
 export const MAP_BOUNDS: GeoBounds = GEO_DATA.bounds;
 
-export const SECONDS_PER_GAME_HOUR = 2.0; // Stage 4 updates this to 150s (1 game day = 1 real hour)
+// At 1x speed: 150 real sec per game hour => 3600 real sec (1 real hour) per 24-hour game day.
+export const SECONDS_PER_GAME_HOUR = 150;
+
+export const DEFAULT_ARENA_ID: ArenaId = 'standard_1x';
+
+export const ARENA_LIST: ArenaDef[] = [
+  {
+    id: 'standard_1x',
+    name: 'Standard 1x',
+    speed: 1,
+    paceLabel: '1 day / 1h',
+    description: 'Real-time South & East Asia campaign. 1 game day equals 1 real hour.',
+  },
+  {
+    id: 'flashpoint_4x',
+    name: 'Flashpoint 4x',
+    speed: 4,
+    paceLabel: '1 day / 15m',
+    description: 'Accelerated regional theater. 1 game day equals 15 real minutes.',
+  },
+  {
+    id: 'blitz_10x',
+    name: 'Blitz 10x',
+    speed: 10,
+    paceLabel: '1 day / 6m',
+    description: 'High-tempo arena match. 1 game day equals 6 real minutes.',
+  },
+];
 
 // Country definitions live in src/game/countries.ts (data-driven).
 

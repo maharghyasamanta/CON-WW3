@@ -16,6 +16,7 @@ import {
   evaluateGameOutcome,
   findBestCombatTarget,
   findRoute,
+  formatDuration,
   getCoalitionVictoryPoints,
   getGlobalRankings,
   getNationIncomePerHour,
@@ -25,6 +26,7 @@ import {
 } from './rules';
 import { computeAiActions } from './ai';
 import {
+  ARENA_LIST,
   COUNTRY_LIST,
   FACTION_DEFS,
   GEO_DATA,
@@ -33,6 +35,7 @@ import {
   PLAYABLE_FACTIONS,
   PROVINCE_DEFS,
   PROVINCE_MAP,
+  SECONDS_PER_GAME_HOUR,
   TOTAL_LAND_VP,
   VP_TARGET,
   getFactionDef,
@@ -347,4 +350,51 @@ test('global rankings, income rates, and coalition VP compute accurately', () =>
   assert.equal(allyRes.ok, true);
   const coalitionVp = getCoalitionVictoryPoints(state, 'india');
   assert.ok(coalitionVp > soloVp, 'Coalition VP must include allied nation VP');
+});
+
+test('Stage 4 time scale uses 150s per game hour and arena speeds 1x, 4x, 10x', () => {
+  assert.equal(SECONDS_PER_GAME_HOUR, 150);
+  assert.equal(SECONDS_PER_GAME_HOUR * 24, 3600);
+  assert.deepEqual(
+    ARENA_LIST.map((a) => a.speed),
+    [1, 4, 10]
+  );
+
+  for (const speed of [0, 1, 4, 10] as const) {
+    const s = createInitialGameState('india', 'SpeedTest', speed);
+    s.phase = 'playing';
+    assert.equal(s.speed, speed);
+    stepSimulation(s, 0.05);
+    assert.ok(Math.abs(s.simTimeSec - 0.05 * speed) < 1e-9, `Expected simTimeSec=${0.05 * speed}, got ${s.simTimeSec}`);
+  }
+});
+
+test('game-hour tick credits exact resource income across multiple elapsed hours', () => {
+  const state = createInitialGameState('india', 'HourTick');
+  state.phase = 'playing';
+  for (const n of Object.values(state.nations)) n.aiTimer = 9999;
+  const hourly = getNationIncomePerHour(state, 'india');
+  const startFunds = state.nations.india.resources.funds;
+
+  state.speed = 1;
+  for (let h = 1; h <= 3; h++) {
+    state.simTimeSec = SECONDS_PER_GAME_HOUR * h - 0.01;
+    stepSimulation(state, 0.05);
+  }
+
+  assert.equal(state.hour, 9, 'Clock should advance from 06:00 to 09:00');
+  const gained = state.nations.india.resources.funds - startFunds;
+  assert.ok(
+    Math.abs(gained - hourly.funds * 3) < 0.01,
+    `Expected 3 hours of funds (${(hourly.funds * 3).toFixed(2)}), got ${gained.toFixed(2)}`
+  );
+});
+
+test('formatDuration formats seconds, minutes, and hours cleanly', () => {
+  assert.equal(formatDuration(0), '0s');
+  assert.equal(formatDuration(14.2), '15s');
+  assert.equal(formatDuration(90), '1m 30s');
+  assert.equal(formatDuration(120), '2m');
+  assert.equal(formatDuration(3600), '1h');
+  assert.equal(formatDuration(5400), '1h 30m');
 });

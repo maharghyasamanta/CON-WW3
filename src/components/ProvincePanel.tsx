@@ -9,6 +9,7 @@ import {
 import {
   canAfford,
   canRecruitUnit,
+  formatDuration,
   getBuildingCost,
   getNeighborsForDomain,
 } from '../game/rules';
@@ -245,7 +246,7 @@ export function ProvincePanel({
                     <div className="flex items-center justify-between text-slate-200">
                       <span className="truncate">{label}</span>
                       <span className="font-mono-nums text-sky-300">
-                        {Math.ceil(item.remainingSec)}s
+                        {formatDuration(item.remainingSec)}
                       </span>
                     </div>
                     {idx === 0 && (
