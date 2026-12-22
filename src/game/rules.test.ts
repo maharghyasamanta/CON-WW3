@@ -43,6 +43,7 @@ import {
   buildCountryPerception,
   computeAiActions,
   createEmptyBotMemory,
+  getBotCampaignPlan,
 } from './ai';
 import {
   ARENA_LIST,
@@ -841,6 +842,106 @@ test('bots have complete player-level decision access: parallel builds/recruits,
     acts.some((a) => a.kind === 'assign_officer' && a.officerId === 'logistics_arc'),
     'Bot should relocate logistics_arc to a higher-value economy hub'
   );
+});
+
+test('bot leaders flank weak border provinces, rally rear forces, pivot when stalled, and expose live campaign plans', () => {
+  const state = createInitialGameState('india', 'LegendLeader', 4, {
+    gameMode: 'spectator',
+    botAssignments: { india: 'legend_3' },
+  });
+
+  // Mirror user screenshot scenario: war with Nepal where Kathmandu (capital) has x4 defenders
+  // and Pokhara (npl_west) is unguarded, while India holds a rear unit in Kolkata (ind_east).
+  for (const fid of PLAYABLE_FACTIONS) {
+    if (fid !== 'india') {
+      state.nations.india.diplomacy[fid] = fid === 'nepal' ? 'war' : 'peace';
+      state.nations[fid].diplomacy.india = fid === 'nepal' ? 'war' : 'peace';
+    }
+  }
+  state.units = state.units.filter((u) => u.owner !== 'nepal' && u.owner !== 'india');
+  state.provinces.npl_kathmandu.buildings.fort = 2;
+  const makeUnit = (
+    id: string,
+    owner: 'india' | 'nepal',
+    provinceId: string,
+    type: 'infantry' | 'tank'
+  ) => {
+    const prov = PROVINCE_MAP[provinceId];
+    return {
+      id,
+      type,
+      owner,
+      provinceId,
+      lat: prov.lat,
+      lng: prov.lng,
+      heading: 0,
+      hp: type === 'tank' ? 140 : 100,
+      maxHp: type === 'tank' ? 140 : 100,
+      path: [],
+      moveProgress: 0,
+      fromProvinceId: null,
+      toProvinceId: null,
+      attackCooldown: 0,
+      hitFlash: 0,
+      vetRank: 0,
+      kills: 0,
+      targetUnitId: null,
+      smokeTimer: 0,
+    };
+  };
+
+  for (let i = 0; i < 4; i++) {
+    state.units.push(makeUnit(`npl_def_${i}`, 'nepal', 'npl_kathmandu', 'infantry'));
+  }
+  // Place India spearhead tanks at Lucknow (ind_up) and an idle rear infantry at Kolkata (ind_east)
+  state.units.push(
+    makeUnit('ind_tank_1', 'india', 'ind_up', 'tank'),
+    makeUnit('ind_tank_2', 'india', 'ind_up', 'tank'),
+    makeUnit('ind_rear_inf', 'india', 'ind_east', 'infantry')
+  );
+
+  const firstActions = computeAiActions(state, 'india', () => 0.1, 'legend_3');
+  const plan1 = getBotCampaignPlan(state, 'india');
+  assert.ok(plan1, 'getBotCampaignPlan must expose India bot leader plan');
+  assert.equal(
+    plan1.targetProvinceId,
+    'npl_west',
+    `Bot should flank unguarded Pokhara (npl_west) instead of fortified Kathmandu, got ${plan1.targetProvinceId}`
+  );
+  assert.ok(
+    firstActions.some(
+      (a) =>
+        a.kind === 'move' &&
+        a.unitId === 'ind_rear_inf' &&
+        (a.targetProvinceId === plan1.stagingProvinceId || a.targetProvinceId === plan1.targetProvinceId)
+    ),
+    'Idle rear unit in Kolkata (ind_east) should rally to the staging/target objective'
+  );
+
+  // Simulate 4 stalled hours with zero territorial gain -> bot should pivot strategy
+  for (let h = 1; h <= 4; h++) {
+    state.simTimeSec += SECONDS_PER_GAME_HOUR;
+    computeAiActions(state, 'india', () => 0.1, 'legend_3');
+  }
+  const planAfterStall = getBotCampaignPlan(state, 'india');
+  assert.ok(planAfterStall);
+  assert.ok(
+    planAfterStall.pivotCount >= 1,
+    `Expected bot to pivot strategy after 4 stalled hours, got pivotCount=${planAfterStall.pivotCount}`
+  );
+  assert.notEqual(
+    planAfterStall.targetProvinceId,
+    'npl_west',
+    'After stalling on npl_west, legend_3 should pivot to a different province objective'
+  );
+
+  // starter_cpp remains a pure non-pivoting rush baseline
+  const cppMem = createEmptyBotMemory();
+  for (let h = 0; h <= 5; h++) {
+    state.simTimeSec += SECONDS_PER_GAME_HOUR;
+    computeAiActions(state, 'india', () => 0.1, 'starter_cpp', cppMem);
+  }
+  assert.equal(cppMem.activePlan.pivotCount, 0, 'starter_cpp should not pivot strategies');
 });
 
 

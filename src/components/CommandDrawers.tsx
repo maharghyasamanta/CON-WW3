@@ -14,7 +14,12 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { BOT_STRATEGY_LIST, computeVisibleProvinces } from '../game/ai';
+import {
+  BOT_STRATEGY_LIST,
+  computeVisibleProvinces,
+  getBotCampaignPlan,
+  getBotStrategy,
+} from '../game/ai';
 import {
   INTEL_CORPUS,
   NEUTRAL_FACTION_ID,
@@ -463,6 +468,37 @@ export function CommandDrawers({
                                 </span>
                               ) : null}
                             </div>
+                            {gameState.gameMode === 'spectator' && (() => {
+                              const plan = getBotCampaignPlan(gameState, row.factionId);
+                              if (!plan) return null;
+                              const jumpId = plan.targetProvinceId ?? plan.stagingProvinceId;
+                              const destName = jumpId ? (PROVINCE_MAP[jumpId]?.name ?? jumpId) : null;
+                              const stanceCls =
+                                plan.stance === 'defend'
+                                  ? 'text-red-300'
+                                  : plan.stance === 'flank' || plan.stance === 'siege'
+                                    ? 'text-amber-300'
+                                    : plan.stance === 'conquer' || plan.stance === 'blitz'
+                                      ? 'text-emerald-300'
+                                      : 'text-slate-400';
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={!jumpId}
+                                  onClick={() => {
+                                    if (jumpId) onFocusProvince(jumpId);
+                                  }}
+                                  title={plan.strategyNote}
+                                  className={`mt-0.5 block pl-4 text-left font-mono-nums text-[9px] uppercase tracking-wide ${stanceCls} ${
+                                    jumpId ? 'hover:underline cursor-pointer' : 'cursor-default'
+                                  }`}
+                                >
+                                  {plan.stance}
+                                  {destName ? ` · ${destName}` : ''}
+                                  {plan.pivotCount > 0 ? ` (P${plan.pivotCount})` : ''}
+                                </button>
+                              );
+                            })()}
                           </td>
                           <td className="px-2 py-1.5 text-right font-mono-nums font-bold text-amber-300">
                             {row.vp}
@@ -862,6 +898,80 @@ export function CommandDrawers({
 
             {intelTab === 'tactical' && (
               <div className="space-y-2.5">
+                {gameState.gameMode === 'spectator' && (() => {
+                  const leaderBotId = nation.botId ?? 'standard';
+                  const leaderBot = getBotStrategy(leaderBotId);
+                  const leaderDef = getFactionDef(gameState.playerFaction);
+                  const plan = getBotCampaignPlan(gameState, gameState.playerFaction);
+                  const targetName = plan?.targetProvinceId
+                    ? (PROVINCE_MAP[plan.targetProvinceId]?.name ?? plan.targetProvinceId)
+                    : null;
+                  const stagingName = plan?.stagingProvinceId
+                    ? (PROVINCE_MAP[plan.stagingProvinceId]?.name ?? plan.stagingProvinceId)
+                    : null;
+                  const stanceColor =
+                    plan?.stance === 'defend'
+                      ? 'bg-red-500/20 text-red-300 border-red-400/40'
+                      : plan?.stance === 'flank' || plan?.stance === 'siege'
+                        ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                        : plan?.stance === 'conquer' || plan?.stance === 'blitz'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                          : 'bg-slate-700/50 text-slate-200 border-slate-500/40';
+                  return (
+                    <div
+                      aria-label="Active bot leader strategy"
+                      className="rounded-md border border-sky-400/35 bg-slate-900/80 p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                            Active Bot Leader
+                          </div>
+                          <div className="truncate font-display text-sm font-bold tracking-wide text-white">
+                            {leaderBot.name.replace(/\s*\((MAHARGHYA|KULDEEP)\)/, '')} · {leaderDef.name}
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 font-mono-nums text-[9px] font-bold uppercase tracking-wider ${stanceColor}`}
+                        >
+                          {plan ? plan.stance : 'init'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] leading-snug text-slate-200">
+                        {plan
+                          ? plan.strategyNote
+                          : 'Awaiting first strategic assessment — advance simulation speed to observe campaign planning.'}
+                      </p>
+                      {plan && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {plan.targetProvinceId && (
+                            <button
+                              type="button"
+                              onClick={() => onFocusProvince(plan.targetProvinceId!)}
+                              className="rounded border border-emerald-400/40 bg-emerald-950/40 px-2 py-1 text-[10px] font-semibold text-emerald-200 hover:border-emerald-300 cursor-pointer"
+                            >
+                              Target: {targetName}
+                            </button>
+                          )}
+                          {plan.stagingProvinceId && plan.stagingProvinceId !== plan.targetProvinceId && (
+                            <button
+                              type="button"
+                              onClick={() => onFocusProvince(plan.stagingProvinceId!)}
+                              className="rounded border border-sky-400/40 bg-sky-950/40 px-2 py-1 text-[10px] font-semibold text-sky-200 hover:border-sky-300 cursor-pointer"
+                            >
+                              Stage: {stagingName}
+                            </button>
+                          )}
+                          {plan.pivotCount > 0 && (
+                            <span className="font-mono-nums text-[10px] text-amber-300">
+                              {plan.pivotCount} pivot{plan.pivotCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <p className="text-[11px] text-slate-300">
                   Low-latency tactical orders powered by <span className="font-mono text-sky-300">gemini-3.5-flash-lite</span>.
                 </p>

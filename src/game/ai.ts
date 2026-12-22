@@ -12,7 +12,7 @@ import {
   DEFAULT_BOT_ASSIGNMENTS,
   getBotStrategy,
 } from './bots/registry';
-import { AiAction, BotMemory, BotStrategyId, CountryPerception } from './bots/types';
+import { AiAction, BotCampaignPlan, BotMemory, BotStrategyId, CountryPerception } from './bots/types';
 
 export {
   BOT_STRATEGIES,
@@ -23,7 +23,7 @@ export {
   createEmptyBotMemory,
   getBotStrategy,
 };
-export type { AiAction, BotMemory, BotStrategyId, CountryPerception };
+export type { AiAction, BotCampaignPlan, BotMemory, BotStrategyId, CountryPerception };
 
 // Per-game-state fog-safe memory cache so bots retain sighting history & armyLatch across game hours
 // without polluting legacy localStorage save format prior to Stage 9 migration.
@@ -39,6 +39,11 @@ export function getOrCreateBotMemory(state: GameState, factionId: FactionId): Bo
     byFaction[factionId] = createEmptyBotMemory();
   }
   return byFaction[factionId];
+}
+
+export function getBotCampaignPlan(state: GameState, factionId: FactionId): BotCampaignPlan | null {
+  const byFaction = memoryCache.get(state);
+  return byFaction?.[factionId]?.activePlan ?? null;
 }
 
 export function resetBotMemories(state: GameState): void {

@@ -30,6 +30,17 @@ export function createEmptyBotMemory(): BotMemory {
     combatPressure: 0,
     armyLatch: false,
     planStep: 0,
+    activePlan: {
+      stance: 'conquer',
+      targetFactionId: null,
+      targetProvinceId: null,
+      stagingProvinceId: null,
+      strategyNote: 'Assessing theater borders & staging forces',
+      stalledHours: 0,
+      pivotCount: 0,
+      lastOwnedCount: 0,
+      updatedHour: -1,
+    },
   };
 }
 
@@ -347,6 +358,9 @@ export function executeStrategy(
   const ownProvs = getOwnProvinces(perception);
   if (ownProvs.length === 0) return actions;
 
+  // Update the bot leader's persistent, fog-safe conquest campaign plan (picks weak flanks, pivots when stalled)
+  const plan = updateCampaignPlan(perception, strategy.id);
+
   const techId = strategy.pickResearch(perception, rng);
   if (techId && canStartResearchPerceived(perception, techId)) {
     actions.push({ kind: 'research', factionId, techId });
@@ -508,6 +522,7 @@ export function executeStrategy(
 
   const moves = strategy.pickMoves(perception, rng);
   const validOwnUnitIds = new Set(perception.ownUnits.map((u) => u.id));
+  const assignedUnitIds = new Set<string>();
   for (const m of moves) {
     if (!validOwnUnitIds.has(m.unitId)) continue;
     const unit = perception.ownUnits.find((u) => u.id === m.unitId);
@@ -520,10 +535,243 @@ export function executeStrategy(
         unitId: m.unitId,
         targetProvinceId: m.targetProvinceId,
       });
+      assignedUnitIds.add(m.unitId);
     }
   }
 
+  // Coordinate any remaining idle land forces toward the bot leader's active conquest/flank/staging objective
+  const extraConquestMoves = coordinateConquestMoves(perception, plan, assignedUnitIds);
+  for (const m of extraConquestMoves) {
+    actions.push({
+      kind: 'move',
+      factionId,
+      unitId: m.unitId,
+      targetProvinceId: m.targetProvinceId,
+    });
+  }
+
   return actions;
+}
+
+/**
+ * Updates the bot leader's fog-safe campaign strategy every game hour:
+ * - Tracks territorial progress & detects stalls (pivots from frontal assault -> flank -> siege -> new target).
+ * - Evaluates weak/unguarded/low-morale entry points rather than slamming into fortified stacks blindly.
+ */
+export function updateCampaignPlan(
+  perception: CountryPerception,
+  strategyId: string
+): BotMemory['activePlan'] {
+  const plan = perception.memory.activePlan;
+  const ownProvs = getOwnProvinces(perception);
+  const ownCount = ownProvs.length;
+  const ownSet = new Set(ownProvs.map((p) => p.id));
+
+  if (plan.lastOwnedCount > 0 && ownCount > plan.lastOwnedCount) {
+    // Territorial gain achieved — keep pressing momentum
+    plan.stalledHours = 0;
+  } else if (plan.updatedHour !== -1 && perception.hourIndex > plan.updatedHour) {
+    plan.stalledHours += 1;
+  }
+  plan.lastOwnedCount = ownCount;
+  plan.updatedHour = perception.hourIndex;
+
+  const provName = (id: string | null) => (id ? PROVINCE_MAP[id]?.name ?? id : 'frontier');
+  const nationName = (fid: FactionId | null) => (fid ? getFactionDef(fid).name : 'rivals');
+
+  // 1. Check urgent homeland defense
+  const threatened = ownProvs
+    .filter((p) => p.underAttack || getHostileUnitsInProvince(perception, p.id).length > 0)
+    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
+  if (threatened.length > 0) {
+    const t = threatened[0];
+    const localOwn = estimateForceStrength(perception.ownUnits.filter((u) => u.provinceId === t.id));
+    const localEnemy = estimateForceStrength(getHostileUnitsInProvince(perception, t.id));
+    if (localEnemy > localOwn * 0.9 || t.isCapital) {
+      plan.stance = 'defend';
+      plan.targetProvinceId = t.id;
+      plan.stagingProvinceId = t.id;
+      plan.targetFactionId = getHostileUnitsInProvince(perception, t.id)[0]?.owner ?? plan.targetFactionId;
+      plan.strategyNote = `Defending ${provName(t.id)} — pulling reserves to break enemy push`;
+      return plan;
+    }
+  }
+
+  // 2. Detect stall & trigger strategic pivot (except simple direct rush bots)
+  const canPivot = strategyId !== 'starter_cpp' && strategyId !== 'starter_python';
+  let avoidProvinceId: string | null = null;
+  let avoidFactionId: FactionId | null = null;
+  if (canPivot && plan.stalledHours >= 4) {
+    plan.pivotCount += 1;
+    plan.stalledHours = 0;
+    avoidProvinceId = plan.targetProvinceId;
+    if (plan.pivotCount % 2 === 0) {
+      avoidFactionId = plan.targetFactionId;
+    }
+  }
+
+  // 3. Evaluate all visible/known border entry opportunities (strictly fog-safe)
+  const candidates: Array<{
+    targetId: string;
+    stagingId: string;
+    owner: FactionId;
+    enemyPower: number;
+    stagingPower: number;
+    fortLvl: number;
+    moralePct: number;
+    score: number;
+  }> = [];
+
+  for (const ownP of ownProvs) {
+    const stagingPower = estimateForceStrength(
+      perception.ownUnits.filter((u) => u.provinceId === ownP.id && UNIT_DEFS[u.type].domain === 'land')
+    );
+    for (const nId of ownP.neighbors) {
+      if (ownSet.has(nId)) continue;
+      const np = perception.provinces[nId];
+      if (!np || np.isSea || !np.owner || np.owner === perception.factionId) continue;
+      if (!isHostilePerceived(perception, np.owner)) continue;
+
+      const enemies = getHostileUnitsInProvince(perception, nId);
+      const enemyPower = estimateForceStrength(enemies);
+      const fortLvl = np.buildings?.fort ?? 0;
+      const moralePct = np.moralePct ?? 100;
+
+      // Prefer unguarded / weak / low-morale / high-VP border provinces (flanking over head-on meatgrinder)
+      let score =
+        np.vpValue * 2.2 +
+        (np.isCapital ? 26 : 0) +
+        (enemies.length === 0 ? 55 : Math.max(-45, (stagingPower - enemyPower * (1 + fortLvl * 0.15)) * 0.9)) +
+        (100 - moralePct) * 0.4 -
+        fortLvl * 12;
+
+      if (nId === avoidProvinceId) score -= 140;
+      if (np.owner === avoidFactionId) score -= 90;
+
+      candidates.push({
+        targetId: nId,
+        stagingId: ownP.id,
+        owner: np.owner,
+        enemyPower,
+        stagingPower,
+        fortLvl,
+        moralePct,
+        score,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+
+  const totalOwnPower = estimateForceStrength(perception.ownUnits);
+  const totalVisEnemy = estimateForceStrength(
+    perception.visibleEnemyUnits.filter((u) => isHostilePerceived(perception, u.owner))
+  );
+
+  if (best) {
+    plan.targetFactionId = best.owner;
+    plan.targetProvinceId = best.targetId;
+    plan.stagingProvinceId = best.stagingId;
+
+    if (avoidProvinceId && best.targetId !== avoidProvinceId) {
+      plan.stance = 'flank';
+      plan.strategyNote = `Pivoted to flank ${nationName(best.owner)} via ${provName(best.targetId)} from ${provName(best.stagingId)}`;
+    } else if (best.enemyPower === 0) {
+      plan.stance = strategyId === 'killer_bot' ? 'blitz' : 'conquer';
+      plan.strategyNote = `Seizing undefended ${provName(best.targetId)} (${nationName(best.owner)}) from ${provName(best.stagingId)}`;
+    } else if (best.stagingPower >= best.enemyPower * (1 + best.fortLvl * 0.15) * 1.1) {
+      plan.stance = strategyId === 'killer_bot' ? 'blitz' : 'conquer';
+      plan.strategyNote = `Spearhead assault on ${provName(best.targetId)} (${nationName(best.owner)}) from ${provName(best.stagingId)}`;
+    } else if (totalVisEnemy > 0 && totalOwnPower < totalVisEnemy * 0.72) {
+      plan.stance = 'buildup';
+      plan.strategyNote = `Building armor & stacking at ${provName(best.stagingId)} before striking ${provName(best.targetId)}`;
+    } else if (best.fortLvl >= 1 || best.enemyPower > best.stagingPower) {
+      plan.stance = 'siege';
+      plan.strategyNote = `Concentrating force at ${provName(best.stagingId)} to siege ${provName(best.targetId)} (${nationName(best.owner)})`;
+    } else {
+      plan.stance = 'flank';
+      plan.strategyNote = `Flanking ${nationName(best.owner)} at ${provName(best.targetId)} via ${provName(best.stagingId)}`;
+    }
+    return plan;
+  }
+
+  // No active war border found: plan around weakest known neutral/peace border
+  const fallbackTarget = ownProvs
+    .flatMap((ownP) =>
+      ownP.neighbors
+        .map((nId) => ({ ownP, np: perception.provinces[nId] }))
+        .filter(
+          (x) =>
+            x.np &&
+            !x.np.isSea &&
+            x.np.owner &&
+            x.np.owner !== perception.factionId &&
+            perception.diplomacy[x.np.owner] !== 'coalition'
+        )
+    )
+    .sort((a, b) => (b.np?.vpValue ?? 0) - (a.np?.vpValue ?? 0))[0];
+
+  if (fallbackTarget?.np) {
+    plan.stance = 'buildup';
+    plan.targetFactionId = fallbackTarget.np.owner;
+    plan.targetProvinceId = fallbackTarget.np.id;
+    plan.stagingProvinceId = fallbackTarget.ownP.id;
+    plan.strategyNote = `Staging forces at ${provName(fallbackTarget.ownP.id)} watching ${provName(fallbackTarget.np.id)}`;
+  } else {
+    plan.stance = 'buildup';
+    plan.targetFactionId = null;
+    plan.targetProvinceId = null;
+    plan.stagingProvinceId = ownProvs[0]?.id ?? null;
+    plan.strategyNote = 'Expanding economy & consolidating homeland defenses';
+  }
+  return plan;
+}
+
+function coordinateConquestMoves(
+  perception: CountryPerception,
+  plan: BotMemory['activePlan'],
+  alreadyAssigned: Set<string>
+): Array<{ unitId: string; targetProvinceId: string }> {
+  const extra: Array<{ unitId: string; targetProvinceId: string }> = [];
+  if (!plan.stagingProvinceId && !plan.targetProvinceId) return extra;
+
+  const idleRearLand = perception.ownUnits.filter(
+    (u) =>
+      !u.toProvinceId &&
+      !alreadyAssigned.has(u.id) &&
+      UNIT_DEFS[u.type].domain === 'land' &&
+      getHostileUnitsInProvince(perception, u.provinceId).length === 0
+  );
+  if (idleRearLand.length === 0) return extra;
+
+  for (const unit of idleRearLand) {
+    const destId =
+      plan.stance === 'defend'
+        ? plan.targetProvinceId
+        : unit.provinceId === plan.stagingProvinceId &&
+            plan.targetProvinceId &&
+            isHostilePerceived(perception, perception.provinces[plan.targetProvinceId]?.owner ?? null)
+          ? (() => {
+              const target = perception.provinces[plan.targetProvinceId!];
+              const enemies = getHostileUnitsInProvince(perception, plan.targetProvinceId!);
+              const stackPower = estimateForceStrength(
+                perception.ownUnits.filter(
+                  (u) => u.provinceId === unit.provinceId && UNIT_DEFS[u.type].domain === 'land'
+                )
+              );
+              const enemyPower = estimateForceStrength(enemies) * (1 + (target?.buildings?.fort ?? 0) * 0.15);
+              return enemies.length === 0 || stackPower >= enemyPower * 1.05 ? plan.targetProvinceId : null;
+            })()
+          : plan.stagingProvinceId;
+
+    if (!destId || destId === unit.provinceId) continue;
+    const route = findRoute(unit.provinceId, destId, 'land');
+    if (route && route.length > 0) {
+      extra.push({ unitId: unit.id, targetProvinceId: destId });
+    }
+  }
+  return extra;
 }
 
 export function canLaunchMissilePerceived(

@@ -13,7 +13,8 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { PLAYABLE_FACTIONS, getFactionDef } from '../game/mapData';
+import { getBotCampaignPlan } from '../game/ai';
+import { PLAYABLE_FACTIONS, PROVINCE_MAP, getFactionDef } from '../game/mapData';
 import {
   formatDuration,
   getCoalitionVictoryPoints,
@@ -62,6 +63,15 @@ export function HudOverlay({
   const vpPct = Math.min(100, Math.round((vp / Math.max(1, gameState.vpTarget)) * 100));
   const latestEvent = gameState.events[0];
   const researchRemaining = nation.tech.activeId ? formatDuration(nation.tech.remainingSec) : null;
+  const activePlan =
+    gameState.gameMode === 'spectator'
+      ? getBotCampaignPlan(gameState, gameState.playerFaction)
+      : null;
+  const planTargetName = activePlan?.targetProvinceId
+    ? (PROVINCE_MAP[activePlan.targetProvinceId]?.name ?? activePlan.targetProvinceId)
+    : activePlan?.stagingProvinceId
+      ? (PROVINCE_MAP[activePlan.stagingProvinceId]?.name ?? activePlan.stagingProvinceId)
+      : null;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
@@ -113,6 +123,23 @@ export function HudOverlay({
                 {gameState.gameMode === 'spectator' && (
                   <span className="font-sans text-[9px] font-semibold uppercase tracking-wider text-amber-300">
                     Spectator
+                  </span>
+                )}
+                {activePlan && (
+                  <span
+                    title={activePlan.strategyNote}
+                    className={`truncate max-w-[140px] font-sans text-[9px] font-bold uppercase tracking-wider ${
+                      activePlan.stance === 'defend'
+                        ? 'text-red-300'
+                        : activePlan.stance === 'flank' || activePlan.stance === 'siege'
+                          ? 'text-amber-200'
+                          : activePlan.stance === 'conquer' || activePlan.stance === 'blitz'
+                            ? 'text-emerald-300'
+                            : 'text-slate-300'
+                    }`}
+                  >
+                    · {activePlan.stance}
+                    {planTargetName ? ` ${planTargetName}` : ''}
                   </span>
                 )}
               </div>

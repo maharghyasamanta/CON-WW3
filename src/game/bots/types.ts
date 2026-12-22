@@ -68,6 +68,20 @@ export interface LastSeenEnemy {
   hourSeen: number;
 }
 
+export type BotStance = 'conquer' | 'flank' | 'siege' | 'buildup' | 'defend' | 'blitz';
+
+export interface BotCampaignPlan {
+  stance: BotStance;
+  targetFactionId: FactionId | null;
+  targetProvinceId: string | null;
+  stagingProvinceId: string | null;
+  strategyNote: string;
+  stalledHours: number;
+  pivotCount: number;
+  lastOwnedCount: number;
+  updatedHour: number;
+}
+
 export interface BotMemory {
   lastSeenOwners: Record<string, FactionId>;
   enemySightings: Record<string, LastSeenEnemy>;
@@ -76,6 +90,7 @@ export interface BotMemory {
   combatPressure: number;
   armyLatch: boolean;
   planStep: number;
+  activePlan: BotCampaignPlan;
 }
 
 export interface CountryPerception {
