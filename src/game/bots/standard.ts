@@ -10,6 +10,8 @@ import {
   getOwnProvinces,
   isHostilePerceived,
   pickBestMissileStrike,
+  pickSmartOfficerAssignment,
+  pickSmartTribute,
 } from './aiCore';
 import { BotStrategy } from './types';
 
@@ -146,5 +148,13 @@ export const standardStrategy: BotStrategy = {
       }
     }
     return null;
+  },
+
+  pickTribute(perception) {
+    return pickSmartTribute(perception, 460);
+  },
+
+  pickAssignOfficer(perception) {
+    return pickSmartOfficerAssignment(perception);
   },
 };

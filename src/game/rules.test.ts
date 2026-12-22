@@ -808,6 +808,42 @@ test('all 16 bots have no artificial unit cap and keep recruiting beyond 45 unit
   }
 });
 
+test('bots have complete player-level decision access: parallel builds/recruits, tribute, and officer relocation', () => {
+  const state = createInitialGameState('india', 'FullAccess', 4, {
+    gameMode: 'spectator',
+    botAssignments: { india: 'maharghya' },
+  });
+  state.nations.india.resources = {
+    funds: 4000,
+    supplies: 3000,
+    fuel: 3000,
+    manpower: 3000,
+    rare: 1000,
+  };
+  state.nations.india.diplomacy.nepal = 'peace';
+  state.nations.india.relations.nepal = 20;
+  // Place logistics_arc on a low-VP island province so the bot should relocate her to high-VP capital/industry
+  state.officers.push({
+    id: 'logistics_arc',
+    owner: 'india',
+    provinceId: 'ind_andaman',
+    level: 1,
+    xp: 0,
+  });
+
+  const acts = computeAiActions(state, 'india', () => 0.1, 'maharghya', createEmptyBotMemory());
+  const buildCount = acts.filter((a) => a.kind === 'build').length;
+  const recruitCount = acts.filter((a) => a.kind === 'recruit').length;
+  assert.ok(buildCount >= 2, `Expected parallel builds across provinces, got ${buildCount}`);
+  assert.ok(recruitCount >= 2, `Expected parallel recruits across provinces, got ${recruitCount}`);
+  assert.ok(acts.some((a) => a.kind === 'tribute'), 'Bot should be able to send diplomatic aid/tribute');
+  assert.ok(
+    acts.some((a) => a.kind === 'assign_officer' && a.officerId === 'logistics_arc'),
+    'Bot should relocate logistics_arc to a higher-value economy hub'
+  );
+});
+
+
 
 
 

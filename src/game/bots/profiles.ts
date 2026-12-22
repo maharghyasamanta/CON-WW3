@@ -12,6 +12,8 @@ import {
   getOwnProvinces,
   isHostilePerceived,
   pickBestMissileStrike,
+  pickSmartOfficerAssignment,
+  pickSmartTribute,
 } from './aiCore';
 import { BotStrategy, BotStrategyId, CountryPerception } from './types';
 
@@ -441,6 +443,16 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
         }
       }
       return null;
+    },
+
+    pickTribute(perception) {
+      if (spec.diplomacyStyle !== 'peacekeeper' && spec.diplomacyStyle !== 'opportunist') return null;
+      return pickSmartTribute(perception, spec.diplomacyStyle === 'peacekeeper' ? 320 : 440);
+    },
+
+    pickAssignOfficer(perception) {
+      if (spec.officerOrder.length === 0) return null;
+      return pickSmartOfficerAssignment(perception);
     },
   };
 }

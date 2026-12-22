@@ -3,7 +3,16 @@ import { BotStrategyId, BuildingType, DiplomaticStatus, FactionId, Resources, Te
 export type { BotStrategyId };
 
 export interface AiAction {
-  kind: 'recruit' | 'build' | 'move' | 'research' | 'missile' | 'officer' | 'diplomacy';
+  kind:
+    | 'recruit'
+    | 'build'
+    | 'move'
+    | 'research'
+    | 'missile'
+    | 'officer'
+    | 'assign_officer'
+    | 'diplomacy'
+    | 'tribute';
   factionId: FactionId;
   provinceId?: string;
   unitType?: UnitType;
@@ -81,6 +90,7 @@ export interface CountryPerception {
   diplomacy: Record<FactionId, DiplomaticStatus>;
   relations: Record<FactionId, number>;
   ownOfficerIds: string[];
+  ownOfficers: Array<{ id: string; provinceId: string; level: number }>;
   visibleProvinceIds: Set<string>;
   provinces: Record<string, PerceivedProvince>;
   ownUnits: PerceivedUnit[];
@@ -108,8 +118,16 @@ export interface BotStrategy {
     perception: CountryPerception,
     rng: () => number
   ): { officerId: string; provinceId: string } | null;
+  pickAssignOfficer?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { officerId: string; provinceId: string } | null;
   pickDiplomacy?(
     perception: CountryPerception,
     rng: () => number
   ): { targetFactionId: FactionId; status: DiplomaticStatus } | null;
+  pickTribute?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { targetFactionId: FactionId } | null;
 }

@@ -201,6 +201,9 @@ export function buildCountryPerception(
     diplomacy: nation ? { ...nation.diplomacy } : {},
     relations: nation ? { ...nation.relations } : {},
     ownOfficerIds: (state.officers ?? []).filter((o) => o.owner === factionId).map((o) => o.id),
+    ownOfficers: (state.officers ?? [])
+      .filter((o) => o.owner === factionId)
+      .map((o) => ({ id: o.id, provinceId: o.provinceId, level: o.level })),
     visibleProvinceIds,
     provinces,
     ownUnits,
@@ -349,8 +352,133 @@ export function executeStrategy(
     actions.push({ kind: 'research', factionId, techId });
   }
 
-  const build = strategy.pickBuild(perception, rng);
-  if (build && canStartBuildPerceived(perception, build.provinceId, build.buildingType)) {
+  // Working budget ensures every decision (strategic -> economy -> military) is strictly affordable
+  const simResources = { ...perception.resources };
+  const simView: CountryPerception = {
+    ...perception,
+    resources: simResources,
+    provinces: Object.fromEntries(
+      Object.entries(perception.provinces).map(([id, p]) => [id, { ...p }])
+    ),
+  };
+
+  // 1. Strategic grand-strategy actions (Diplomacy, Missiles/Nukes, Tribute, Officers) run first
+  const diplo = strategy.pickDiplomacy?.(simView, rng);
+  if (
+    diplo &&
+    diplo.targetFactionId !== factionId &&
+    diplo.targetFactionId !== NEUTRAL_FACTION_ID &&
+    simView.diplomacy[diplo.targetFactionId] &&
+    simView.diplomacy[diplo.targetFactionId] !== diplo.status
+  ) {
+    actions.push({
+      kind: 'diplomacy',
+      factionId,
+      targetFactionId: diplo.targetFactionId,
+      diplomacyStatus: diplo.status,
+    });
+  }
+
+  const missile = strategy.pickMissile?.(simView, rng);
+  if (missile) {
+    const mDef = MISSILE_DEFS[missile.kind];
+    const fromP = perception.provinces[missile.fromProvinceId];
+    const targetP = perception.provinces[missile.targetProvinceId];
+    const siloLvl = fromP?.buildings?.silo ?? 0;
+    if (
+      fromP &&
+      targetP &&
+      fromP.owner === factionId &&
+      !fromP.isSea &&
+      !targetP.isSea &&
+      isHostilePerceived(perception, targetP.owner) &&
+      siloLvl >= mDef.minSiloLevel &&
+      (!mDef.requiresTech || perception.tech.unlocked.includes(mDef.requiresTech)) &&
+      getProvinceDistanceHops(missile.fromProvinceId, missile.targetProvinceId) <= mDef.rangeHops &&
+      canAfford(simView.resources, mDef.cost)
+    ) {
+      simResources.funds -= mDef.cost.funds ?? 0;
+      simResources.supplies -= mDef.cost.supplies ?? 0;
+      simResources.fuel -= mDef.cost.fuel ?? 0;
+      simResources.manpower -= mDef.cost.manpower ?? 0;
+      simResources.rare -= mDef.cost.rare ?? 0;
+      actions.push({
+        kind: 'missile',
+        factionId,
+        provinceId: missile.fromProvinceId,
+        targetProvinceId: missile.targetProvinceId,
+        missileKind: missile.kind,
+      });
+    }
+  }
+
+  const tribute = strategy.pickTribute?.(simView, rng);
+  if (
+    tribute &&
+    tribute.targetFactionId !== factionId &&
+    tribute.targetFactionId !== NEUTRAL_FACTION_ID &&
+    simView.diplomacy[tribute.targetFactionId] &&
+    simView.diplomacy[tribute.targetFactionId] !== 'war' &&
+    simView.resources.funds >= 120
+  ) {
+    simResources.funds -= 120;
+    actions.push({
+      kind: 'tribute',
+      factionId,
+      targetFactionId: tribute.targetFactionId,
+    });
+  }
+
+  const officerPick = strategy.pickOfficer?.(simView, rng);
+  if (officerPick && !perception.ownOfficerIds.includes(officerPick.officerId)) {
+    const oDef = getOfficerDef(officerPick.officerId);
+    const prov = perception.provinces[officerPick.provinceId];
+    if (
+      oDef &&
+      prov &&
+      prov.owner === factionId &&
+      !prov.isSea &&
+      simView.resources.funds >= oDef.costFunds &&
+      simView.resources.rare >= oDef.costRare
+    ) {
+      simResources.funds -= oDef.costFunds;
+      simResources.rare -= oDef.costRare;
+      actions.push({
+        kind: 'officer',
+        factionId,
+        officerId: officerPick.officerId,
+        provinceId: officerPick.provinceId,
+      });
+    }
+  }
+
+  const reassign = strategy.pickAssignOfficer?.(simView, rng);
+  if (reassign) {
+    const owned = perception.ownOfficers.find((o) => o.id === reassign.officerId);
+    const prov = perception.provinces[reassign.provinceId];
+    if (owned && owned.provinceId !== reassign.provinceId && prov && prov.owner === factionId && !prov.isSea) {
+      actions.push({
+        kind: 'assign_officer',
+        factionId,
+        officerId: reassign.officerId,
+        provinceId: reassign.provinceId,
+      });
+    }
+  }
+
+  // 2. Full multi-province parallel construction & recruitment with remaining treasury
+  for (let i = 0; i < 4; i++) {
+    const build = strategy.pickBuild(simView, rng);
+    if (!build || !canStartBuildPerceived(simView, build.provinceId, build.buildingType)) break;
+    const p = simView.provinces[build.provinceId];
+    if (!p?.buildings) break;
+    const bCost = getBuildingCost(build.buildingType, p.buildings[build.buildingType] ?? 0);
+    simResources.funds -= bCost.funds ?? 0;
+    simResources.supplies -= bCost.supplies ?? 0;
+    simResources.fuel -= bCost.fuel ?? 0;
+    simResources.manpower -= bCost.manpower ?? 0;
+    simResources.rare -= bCost.rare ?? 0;
+    p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
     actions.push({
       kind: 'build',
       factionId,
@@ -359,8 +487,17 @@ export function executeStrategy(
     });
   }
 
-  const recruit = strategy.pickRecruit(perception, rng);
-  if (recruit && canRecruitPerceived(perception, recruit.provinceId, recruit.unitType)) {
+  for (let i = 0; i < 6; i++) {
+    const recruit = strategy.pickRecruit(simView, rng);
+    if (!recruit || !canRecruitPerceived(simView, recruit.provinceId, recruit.unitType)) break;
+    const uCost = UNIT_DEFS[recruit.unitType].cost;
+    simResources.funds -= uCost.funds ?? 0;
+    simResources.supplies -= uCost.supplies ?? 0;
+    simResources.fuel -= uCost.fuel ?? 0;
+    simResources.manpower -= uCost.manpower ?? 0;
+    simResources.rare -= uCost.rare ?? 0;
+    const p = simView.provinces[recruit.provinceId];
+    if (p) p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
     actions.push({
       kind: 'recruit',
       factionId,
@@ -382,72 +519,6 @@ export function executeStrategy(
         factionId,
         unitId: m.unitId,
         targetProvinceId: m.targetProvinceId,
-      });
-    }
-  }
-
-  // Grand strategy actions: Diplomacy, Missile Silos, and Special Officers (all fog-safe)
-  const diplo = strategy.pickDiplomacy?.(perception, rng);
-  if (
-    diplo &&
-    diplo.targetFactionId !== factionId &&
-    diplo.targetFactionId !== NEUTRAL_FACTION_ID &&
-    perception.diplomacy[diplo.targetFactionId] &&
-    perception.diplomacy[diplo.targetFactionId] !== diplo.status
-  ) {
-    actions.push({
-      kind: 'diplomacy',
-      factionId,
-      targetFactionId: diplo.targetFactionId,
-      diplomacyStatus: diplo.status,
-    });
-  }
-
-  const officerPick = strategy.pickOfficer?.(perception, rng);
-  if (officerPick && !perception.ownOfficerIds.includes(officerPick.officerId)) {
-    const oDef = getOfficerDef(officerPick.officerId);
-    const prov = perception.provinces[officerPick.provinceId];
-    if (
-      oDef &&
-      prov &&
-      prov.owner === factionId &&
-      !prov.isSea &&
-      perception.resources.funds >= oDef.costFunds &&
-      perception.resources.rare >= oDef.costRare
-    ) {
-      actions.push({
-        kind: 'officer',
-        factionId,
-        officerId: officerPick.officerId,
-        provinceId: officerPick.provinceId,
-      });
-    }
-  }
-
-  const missile = strategy.pickMissile?.(perception, rng);
-  if (missile) {
-    const mDef = MISSILE_DEFS[missile.kind];
-    const fromP = perception.provinces[missile.fromProvinceId];
-    const targetP = perception.provinces[missile.targetProvinceId];
-    const siloLvl = fromP?.buildings?.silo ?? 0;
-    if (
-      fromP &&
-      targetP &&
-      fromP.owner === factionId &&
-      !fromP.isSea &&
-      !targetP.isSea &&
-      isHostilePerceived(perception, targetP.owner) &&
-      siloLvl >= mDef.minSiloLevel &&
-      (!mDef.requiresTech || perception.tech.unlocked.includes(mDef.requiresTech)) &&
-      getProvinceDistanceHops(missile.fromProvinceId, missile.targetProvinceId) <= mDef.rangeHops &&
-      canAfford(perception.resources, mDef.cost)
-    ) {
-      actions.push({
-        kind: 'missile',
-        factionId,
-        provinceId: missile.fromProvinceId,
-        targetProvinceId: missile.targetProvinceId,
-        missileKind: missile.kind,
       });
     }
   }
@@ -518,6 +589,71 @@ export function pickBestMissileStrike(
           return { fromProvinceId: silo.id, targetProvinceId: target.id, kind };
         }
       }
+    }
+  }
+  return null;
+}
+
+export function pickSmartTribute(
+  perception: CountryPerception,
+  reserveFunds = 360
+): { targetFactionId: FactionId } | null {
+  if (perception.resources.funds < 120 + reserveFunds) return null;
+  const candidate = Object.entries(perception.diplomacy)
+    .filter(([, s]) => s === 'peace')
+    .map(([fid]) => ({ fid, rel: perception.relations[fid] ?? 0 }))
+    .filter((c) => c.rel >= -20 && c.rel < 40)
+    .sort((a, b) => b.rel - a.rel)[0];
+  return candidate ? { targetFactionId: candidate.fid } : null;
+}
+
+export function pickSmartOfficerAssignment(
+  perception: CountryPerception
+): { officerId: string; provinceId: string } | null {
+  if (perception.ownOfficers.length === 0) return null;
+  const ownProvs = getOwnProvinces(perception);
+  if (ownProvs.length <= 1) return null;
+
+  const isFrontline = (id: string) =>
+    Boolean(
+      perception.provinces[id]?.neighbors.some((nid) =>
+        isHostilePerceived(perception, perception.provinces[nid]?.owner ?? null)
+      )
+    );
+
+  const threatened = ownProvs
+    .filter((p) => p.underAttack || getHostileUnitsInProvince(perception, p.id).length > 0)
+    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
+  const frontline = ownProvs
+    .filter((p) => isFrontline(p.id))
+    .sort((a, b) => b.vpValue - a.vpValue);
+  const bestEcon = [...ownProvs].sort(
+    (a, b) => (b.buildings?.industry ?? 0) - (a.buildings?.industry ?? 0) || b.vpValue - a.vpValue
+  );
+  const bestSilo = ownProvs
+    .filter((p) => (p.buildings?.silo ?? 0) >= 1)
+    .sort((a, b) => (b.buildings?.silo ?? 0) - (a.buildings?.silo ?? 0));
+  const bestCoastal = ownProvs
+    .filter((p) => p.isCoastal)
+    .sort((a, b) => (b.buildings?.navalbase ?? 0) - (a.buildings?.navalbase ?? 0) || b.vpValue - a.vpValue);
+
+  for (const off of perception.ownOfficers) {
+    const def = getOfficerDef(off.id);
+    if (!def) continue;
+    let ideal: string | undefined;
+    if (def.bonusKind === 'defense' || def.bonusKind === 'air') {
+      ideal = threatened[0]?.id ?? frontline[0]?.id;
+    } else if (def.bonusKind === 'attack') {
+      ideal = frontline[0]?.id ?? threatened[0]?.id;
+    } else if (def.bonusKind === 'range') {
+      ideal = bestSilo[0]?.id ?? frontline[0]?.id;
+    } else if (def.bonusKind === 'naval') {
+      ideal = bestCoastal[0]?.id;
+    } else if (def.bonusKind === 'economy') {
+      ideal = bestEcon[0]?.id;
+    }
+    if (ideal && ideal !== off.provinceId) {
+      return { officerId: off.id, provinceId: ideal };
     }
   }
   return null;

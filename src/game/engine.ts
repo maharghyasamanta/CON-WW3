@@ -576,7 +576,11 @@ export function sendTribute(
   tNat.resources.funds += 120;
   aNat.relations[target] = Math.min(100, aNat.relations[target] + 24);
   tNat.relations[actor] = Math.min(100, tNat.relations[actor] + 24);
-  pushEvent(state, `Sent diplomatic aid to ${getFactionDef(target).name} (+24 relations).`, 'diplomacy');
+  pushEvent(
+    state,
+    `${getFactionDef(actor).name} sent diplomatic aid to ${getFactionDef(target).name} (+24 relations).`,
+    'diplomacy'
+  );
   return { ok: true, message: 'Relations improved (+24)' };
 }
 
@@ -895,8 +899,14 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           if (a.kind === 'diplomacy' && a.targetFactionId && a.diplomacyStatus) {
             setDiplomacy(state, factionId, a.targetFactionId, a.diplomacyStatus);
           }
+          if (a.kind === 'tribute' && a.targetFactionId) {
+            sendTribute(state, factionId, a.targetFactionId);
+          }
           if (a.kind === 'officer' && a.officerId && a.provinceId) {
             recruitOfficer(state, factionId, a.officerId, a.provinceId);
+          }
+          if (a.kind === 'assign_officer' && a.officerId && a.provinceId) {
+            assignOfficer(state, factionId, a.officerId, a.provinceId);
           }
           if (a.kind === 'missile' && a.provinceId && a.targetProvinceId && a.missileKind) {
             launchMissile(state, factionId, a.provinceId, a.targetProvinceId, a.missileKind);

@@ -12,6 +12,8 @@ import {
   getOwnProvinces,
   isHostilePerceived,
   pickBestMissileStrike,
+  pickSmartOfficerAssignment,
+  pickSmartTribute,
 } from './aiCore';
 import { BotStrategy } from './types';
 
@@ -271,5 +273,15 @@ export const kuldeepStrategy: BotStrategy = {
       return { targetFactionId: rival.fid, status: 'war' };
     }
     return null;
+  },
+
+  pickTribute(perception) {
+    // Only sends aid while keeping peaceful economy ramp before armyLatch opens
+    if (perception.memory.armyLatch) return null;
+    return pickSmartTribute(perception, 420);
+  },
+
+  pickAssignOfficer(perception) {
+    return pickSmartOfficerAssignment(perception);
   },
 };

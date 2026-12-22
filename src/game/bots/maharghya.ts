@@ -12,6 +12,8 @@ import {
   getOwnProvinces,
   isHostilePerceived,
   pickBestMissileStrike,
+  pickSmartOfficerAssignment,
+  pickSmartTribute,
 } from './aiCore';
 import { BotStrategy } from './types';
 
@@ -301,5 +303,13 @@ export const maharghyaStrategy: BotStrategy = {
       if (friendly) return { targetFactionId: friendly[0], status: 'coalition' };
     }
     return null;
+  },
+
+  pickTribute(perception) {
+    return pickSmartTribute(perception, 380);
+  },
+
+  pickAssignOfficer(perception) {
+    return pickSmartOfficerAssignment(perception);
   },
 };
