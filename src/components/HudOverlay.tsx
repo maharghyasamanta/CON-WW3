@@ -13,6 +13,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Settings,
   Shield,
   Volume2,
   VolumeX,
@@ -53,6 +54,7 @@ interface HudOverlayProps {
   activeDrawer: ActiveDrawer;
   muted: boolean;
   onToggleMute: () => void;
+  onOpenSettings: () => void;
   onSetSpeed: (speed: GameSpeed) => void;
   onSelectSpectatorFaction: (factionId: FactionId) => void;
   onOpenDrawer: (drawer: ActiveDrawer) => void;
@@ -68,6 +70,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   activeDrawer,
   muted,
   onToggleMute,
+  onOpenSettings,
   onSetSpeed,
   onSelectSpectatorFaction,
   onOpenDrawer,
@@ -98,14 +101,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     (e) => e.tone === 'alert' || e.tone === 'combat' || e.tone === 'capture'
   ).length;
   const researchSlotsActive = nation.tech.activeSlots.length;
-  const readOnly = gameState.gameMode === 'spectator';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3.5">
       {/* TOP BAR: Country Panel (Left) + 7-Resource Market Pill (Center) + Speed/Utility (Right) */}
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex items-start justify-between gap-1.5">
         {/* TOP-LEFT COUNTRY PANEL */}
-        <div className="pointer-events-auto flex w-[364px] shrink-0 flex-col gap-1.5 rounded-2xl border border-slate-200/95 bg-white/95 p-2.5 text-slate-900 shadow-lg">
+        <div className="pointer-events-auto flex w-[340px] shrink-0 flex-col gap-1.5 rounded-2xl border border-slate-200/95 bg-white/95 p-2 text-slate-900 shadow-lg">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <NationFlag factionId={gameState.playerFaction} size="md" />
@@ -138,10 +140,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </div>
 
             {gameState.gameMode === 'spectator' && (
-              <div className="flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-1.5 py-1">
+              <div
+                title="AI vs AI Live Interference: switch any nation to issue manual override commands"
+                className="flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-1.5 py-1"
+              >
                 <Eye className="h-3.5 w-3.5 text-blue-600" />
                 <select
-                  aria-label="Spectator focus nation"
+                  aria-label="Commanding spectator focus nation"
                   value={gameState.playerFaction}
                   onChange={(e) => onSelectSpectatorFaction(e.target.value)}
                   className="max-w-[96px] bg-transparent text-[11px] font-semibold text-blue-900 outline-none cursor-pointer"
@@ -292,7 +297,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
         {/* CENTER PILL: 7 RESOURCES + SHOW MARKET */}
         <div className="pointer-events-auto relative flex flex-col items-center">
-          <div className="flex items-center divide-x divide-slate-200 rounded-full border border-slate-200/95 bg-white/95 px-2 py-1 shadow-lg">
+          <div className="flex items-center divide-x divide-slate-200 rounded-full border border-slate-200/95 bg-white/95 px-1.5 py-1 shadow-lg">
             {RESOURCE_KEYS.map((key) => {
               const meta = RESOURCE_META[key];
               const stock = Math.floor(nation.resources[key] ?? 0);
@@ -301,19 +306,19 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <div
                   key={key}
                   title={`${meta.label}: ${stock} (+${rate}/h)`}
-                  className="flex items-center gap-1 px-1.5 py-0.5 whitespace-nowrap"
+                  className="flex items-center gap-0.5 px-1 py-0.5 whitespace-nowrap"
                 >
                   <span
-                    className="inline-block h-2 w-2 rounded-full"
+                    className="inline-block h-1.5 w-1.5 rounded-full"
                     style={{ backgroundColor: meta.color }}
                   />
-                  <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-500">
+                  <span className="text-[8.5px] font-semibold uppercase tracking-wide text-slate-500">
                     {meta.short}
                   </span>
-                  <span className="font-mono-nums text-[10.5px] font-bold text-slate-900">
+                  <span className="font-mono-nums text-[10px] font-bold text-slate-900">
                     {stock}
                   </span>
-                  <span className="font-mono-nums text-[9px] font-semibold text-emerald-700">
+                  <span className="font-mono-nums text-[8.5px] font-semibold text-emerald-700">
                     +{rate}/h
                   </span>
                 </div>
@@ -358,8 +363,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   const deltaPct = Math.round(
                     ((unitPrice - MARKET_BASE_PRICES[resKey]) / MARKET_BASE_PRICES[resKey]) * 100
                   );
-                  const canBuy = !readOnly && nation.resources.money >= buyCost;
-                  const canSell = !readOnly && nation.resources[resKey] >= MARKET_LOT_SIZE;
+                  const canBuy = nation.resources.money >= buyCost;
+                  const canSell = nation.resources[resKey] >= MARKET_LOT_SIZE;
                   return (
                     <div
                       key={resKey}
@@ -414,13 +419,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
 
         {/* TOP-RIGHT: TIME SPEEDS & CONTROLS */}
-        <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-full border border-slate-200/95 bg-white/95 px-2 py-1 shadow-lg">
+        <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border border-slate-200/95 bg-white/95 px-1.5 py-1 shadow-lg">
           {([0, 1, 4, 10] as const).map((sp) => (
             <button
               key={sp}
               type="button"
               onClick={() => onSetSpeed(sp)}
-              className={`whitespace-nowrap rounded-full px-2 py-1 font-mono-nums text-[11px] font-bold transition cursor-pointer ${
+              className={`whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono-nums text-[10.5px] font-bold transition cursor-pointer ${
                 gameState.speed === sp
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:bg-slate-100'
@@ -432,9 +437,19 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="mx-0.5 h-4 w-px bg-slate-200" />
           <button
             type="button"
+            onClick={onOpenSettings}
+            title="Theater Settings"
+            aria-label="Theater Settings"
+            className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 cursor-pointer"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={onToggleMute}
             title={muted ? 'Unmute audio' : 'Mute audio'}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 cursor-pointer"
+            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 cursor-pointer"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
@@ -442,7 +457,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             type="button"
             onClick={onPauseGame}
             title="Campaign menu"
-            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 cursor-pointer"
+            aria-label="Pause simulation"
+            className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 cursor-pointer"
           >
             {gameState.phase === 'paused' ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
           </button>
@@ -450,7 +466,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             type="button"
             onClick={onRestartGame}
             title="Return to setup"
-            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 cursor-pointer"
+            aria-label="Return to setup"
+            className="flex h-6.5 w-6.5 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>

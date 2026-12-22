@@ -35,6 +35,7 @@ import {
   PROVINCE_MAP,
   getFactionDef,
 } from './game/mapData';
+import { loadMapArtStyle, saveMapArtStyle } from './game/settings';
 import {
   ArenaId,
   BotStrategyId,
@@ -45,6 +46,7 @@ import {
   GameSpeed,
   GameState,
   LoadoutId,
+  MapArtStyle,
   MissileKind,
   TradeableResourceKey,
   UnitType,
@@ -56,6 +58,7 @@ import { GameModals } from './components/GameModals';
 import { ActiveDrawer, HudOverlay } from './components/HudOverlay';
 import { ProvincePanel } from './components/ProvincePanel';
 import { ResearchModal } from './components/ResearchModal';
+import { SettingsModal } from './components/SettingsModal';
 import { TheaterCanvas } from './components/TheaterCanvas';
 import { TitleScreen } from './components/TitleScreen';
 
@@ -80,11 +83,18 @@ export default function App() {
   const lastSpeedRef = useRef<1 | 4 | 10>(1);
   const [hasSavedGame, setHasSavedGame] = useState(() => loadCampaign() !== null);
   const [muted, setMuted] = useState(false);
+  const [artStyle, setArtStyle] = useState<MapArtStyle>(() => loadMapArtStyle());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
   const [toast, setToast] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number; seq: number } | null>(
     null
   );
+
+  const handleChangeArtStyle = useCallback((style: MapArtStyle) => {
+    setArtStyle(style);
+    saveMapArtStyle(style);
+  }, []);
 
   const stateRef = useRef<GameState>(
     (() => {
@@ -612,12 +622,14 @@ export default function App() {
           onChangeCommander={setCommanderName}
           onStartCampaign={(spd) => startNewCampaign(spd)}
           onResumeCampaign={resumeSavedCampaign}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
       ) : (
         <div className="relative h-full w-full">
-          {/* Google Maps Road-View Theater Canvas */}
+          {/* Road Map / Military Tactical Theater Canvas */}
           <TheaterCanvas
             stateRef={stateRef}
+            artStyle={artStyle}
             onSelectProvince={handleSelectProvince}
             onSelectUnit={handleSelectUnit}
             onOrderUnitMove={handleOrderMove}
@@ -631,6 +643,7 @@ export default function App() {
             activeDrawer={activeDrawer}
             muted={muted}
             onToggleMute={() => setMuted(tacticalAudio.toggleMute())}
+            onOpenSettings={() => setSettingsOpen(true)}
             onSetSpeed={(spd) => {
               stateRef.current.speed = spd;
               if (spd !== 0) lastSpeedRef.current = spd;
@@ -750,8 +763,19 @@ export default function App() {
               setActiveDrawer('none');
               syncUi();
             }}
+            onOpenSettings={() => setSettingsOpen(true)}
           />
         </div>
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          artStyle={artStyle}
+          muted={muted}
+          onChangeArtStyle={handleChangeArtStyle}
+          onToggleMute={() => setMuted(tacticalAudio.toggleMute())}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
     </div>
   );

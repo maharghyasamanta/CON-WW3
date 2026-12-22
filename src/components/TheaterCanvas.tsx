@@ -19,10 +19,11 @@ import {
   getRangedTargetProvinces,
   isHostile,
 } from '../game/rules';
-import { FactionId, GameState, UnitEntity } from '../game/types';
+import { FactionId, GameState, MapArtStyle, UnitEntity } from '../game/types';
 
 interface TheaterCanvasProps {
   stateRef: React.MutableRefObject<GameState>;
+  artStyle?: MapArtStyle;
   onSelectProvince: (provinceId: string) => void;
   onSelectUnit: (unitId: string) => void;
   onOrderUnitMove: (unitId: string, targetProvinceId: string) => void;
@@ -54,6 +55,12 @@ function traceRing(ctx: CanvasRenderingContext2D | Path2D, ring: Array<[number, 
   ctx.closePath();
 }
 
+interface RiverCrossing {
+  x: number;
+  y: number;
+  angle: number;
+}
+
 interface GeoPathCache {
   provinces: Map<string, Path2D>;
   landforms: Array<{ kind: 'mountain' | 'desert' | 'plateau' | 'forest'; path: Path2D }>;
@@ -63,6 +70,27 @@ interface GeoPathCache {
   countries: Array<{ id: string; path: Path2D }>;
   roads: Path2D;
   seaLanes: Path2D;
+  riverCrossings: RiverCrossing[];
+}
+
+function segmentIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): { x: number; y: number } | null {
+  const denom = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+  if (Math.abs(denom) < 1e-6) return null;
+  const t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / denom;
+  const u = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / denom;
+  if (t >= 0.08 && t <= 0.92 && u >= 0 && u <= 1) {
+    return { x: ax + t * (bx - ax), y: ay + t * (by - ay) };
+  }
+  return null;
 }
 
 let cachedGeoPaths: GeoPathCache | null = null;
@@ -92,17 +120,23 @@ function getGeoPathCache(): GeoPathCache {
     for (const ring of lake.rings) traceRing(lakes, ring);
   }
 
+  const majorRiverSegs: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
   const majorRivers = new Path2D();
   const minorRivers = new Path2D();
   for (const river of GEO_DATA.rivers ?? []) {
-    const target = river.rank <= 3 ? majorRivers : minorRivers;
+    const isMajor = river.rank <= 3;
+    const target = isMajor ? majorRivers : minorRivers;
     for (const line of river.lines) {
       if (line.length < 2) continue;
-      const p0 = project(line[0][0], line[0][1]);
-      target.moveTo(p0.x, p0.y);
+      let prev = project(line[0][0], line[0][1]);
+      target.moveTo(prev.x, prev.y);
       for (let i = 1; i < line.length; i++) {
         const pi = project(line[i][0], line[i][1]);
         target.lineTo(pi.x, pi.y);
+        if (isMajor) {
+          majorRiverSegs.push({ x1: prev.x, y1: prev.y, x2: pi.x, y2: pi.y });
+        }
+        prev = pi;
       }
     }
   }
@@ -115,6 +149,7 @@ function getGeoPathCache(): GeoPathCache {
 
   const roads = new Path2D();
   const seaLanes = new Path2D();
+  const riverCrossings: RiverCrossing[] = [];
   const seen = new Set<string>();
   for (const def of PROVINCE_DEFS) {
     const from = project(def.lat, def.lng);
@@ -127,6 +162,16 @@ function getGeoPathCache(): GeoPathCache {
       const to = project(nDef.lat, nDef.lng);
       roads.moveTo(from.x, from.y);
       roads.lineTo(to.x, to.y);
+
+      if (!def.isSea && !nDef.isSea) {
+        const angle = Math.atan2(to.y - from.y, to.x - from.x);
+        for (const rseg of majorRiverSegs) {
+          const hit = segmentIntersect(from.x, from.y, to.x, to.y, rseg.x1, rseg.y1, rseg.x2, rseg.y2);
+          if (hit && !riverCrossings.some((c) => Math.hypot(c.x - hit.x, c.y - hit.y) < 12)) {
+            riverCrossings.push({ x: hit.x, y: hit.y, angle });
+          }
+        }
+      }
     }
     for (const sid of def.seaNeighbors ?? []) {
       const key = def.id < sid ? `s:${def.id}|${sid}` : `s:${sid}|${def.id}`;
@@ -140,7 +185,17 @@ function getGeoPathCache(): GeoPathCache {
     }
   }
 
-  cachedGeoPaths = { provinces, landforms, lakes, majorRivers, minorRivers, countries, roads, seaLanes };
+  cachedGeoPaths = {
+    provinces,
+    landforms,
+    lakes,
+    majorRivers,
+    minorRivers,
+    countries,
+    roads,
+    seaLanes,
+    riverCrossings,
+  };
   return cachedGeoPaths;
 }
 
@@ -433,6 +488,7 @@ function drawEtaBubble(ctx: CanvasRenderingContext2D, x: number, y: number, labe
 
 export function TheaterCanvas({
   stateRef,
+  artStyle = 'road',
   onSelectProvince,
   onSelectUnit,
   onOrderUnitMove,
@@ -443,6 +499,9 @@ export function TheaterCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const artStyleRef = useRef<MapArtStyle>(artStyle);
+  artStyleRef.current = artStyle;
+  const invalidateCachesRef = useRef<() => void>(() => {});
   const camRef = useRef({
     x: 0,
     y: 0,
@@ -463,6 +522,11 @@ export function TheaterCanvas({
 
   const callbacksRef = useRef({ onSelectProvince, onSelectUnit, onOrderUnitMove, onTickVisuals });
   callbacksRef.current = { onSelectProvince, onSelectUnit, onOrderUnitMove, onTickVisuals };
+
+  useEffect(() => {
+    invalidateCachesRef.current();
+    requestDrawRef.current();
+  }, [artStyle]);
 
   useEffect(() => {
     requestDrawRef.current();
@@ -695,12 +759,63 @@ export function TheaterCanvas({
     let lastTs = performance.now();
     let lastDrawTs = 0;
 
-    const buildBackgroundLayer = () => {
+    const buildBackgroundLayer = (tactical: boolean) => {
       const off = document.createElement('canvas');
       off.width = BASE_W;
       off.height = BASE_H;
       const octx = off.getContext('2d');
       if (!octx) return off;
+
+      if (tactical) {
+        // Deep tactical slate-blue ocean with maritime chart grid
+        octx.fillStyle = '#2d4c6b';
+        octx.fillRect(0, 0, BASE_W, BASE_H);
+
+        octx.strokeStyle = 'rgba(186, 230, 253, 0.08)';
+        octx.lineWidth = 0.7;
+        for (let gx = 0; gx < BASE_W; gx += 68) {
+          octx.beginPath();
+          octx.moveTo(gx, 0);
+          octx.lineTo(gx, BASE_H);
+          octx.stroke();
+        }
+        for (let gy = 0; gy < BASE_H; gy += 68) {
+          octx.beginPath();
+          octx.moveTo(0, gy);
+          octx.lineTo(BASE_W, gy);
+          octx.stroke();
+        }
+
+        // Subtle wave texture hatching across sea
+        octx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
+        octx.lineWidth = 0.9;
+        for (let wy = 14; wy < BASE_H; wy += 18) {
+          for (let wx = (wy % 36 === 14 ? 10 : 28); wx < BASE_W; wx += 48) {
+            octx.beginPath();
+            octx.moveTo(wx, wy);
+            octx.lineTo(wx + 12, wy - 2);
+            octx.stroke();
+          }
+        }
+
+        // Surrounding context nations in subdued olive-charcoal
+        octx.fillStyle = '#2c3931';
+        octx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+        octx.lineWidth = 0.9;
+        for (const ctxCountry of GEO_DATA.context) {
+          octx.beginPath();
+          for (const ring of ctxCountry.rings) {
+            traceRing(octx, ring);
+          }
+          octx.fill();
+          octx.stroke();
+        }
+
+        octx.fillStyle = 'rgba(203, 213, 225, 0.65)';
+        octx.font = '500 9.5px "Inter", sans-serif';
+        octx.fillText('Map geometry: Natural Earth 10m (India POV)', 14, BASE_H - 12);
+        return off;
+      }
 
       // Light road-map ocean water (#aad3df)
       octx.fillStyle = '#aad3df';
@@ -727,7 +842,7 @@ export function TheaterCanvas({
       return off;
     };
 
-    const buildDetailLayer = (withMinorRivers: boolean) => {
+    const buildDetailLayer = (withMinorRivers: boolean, tactical: boolean) => {
       const scaleFactor = 2;
       const off = document.createElement('canvas');
       off.width = BASE_W * scaleFactor;
@@ -741,28 +856,41 @@ export function TheaterCanvas({
       // Natural Earth Landforms (Forests, Deserts, Mountains, Plateaus)
       if (geoPaths.landforms.length > 0) {
         for (const lf of geoPaths.landforms) {
-          if (lf.kind === 'forest') octx.fillStyle = 'rgba(187, 226, 179, 0.56)';
-          else if (lf.kind === 'desert') octx.fillStyle = 'rgba(246, 232, 198, 0.5)';
-          else if (lf.kind === 'mountain') octx.fillStyle = 'rgba(218, 224, 230, 0.45)';
-          else octx.fillStyle = 'rgba(235, 228, 214, 0.38)';
+          if (tactical) {
+            if (lf.kind === 'forest') octx.fillStyle = 'rgba(30, 82, 39, 0.56)';
+            else if (lf.kind === 'desert') octx.fillStyle = 'rgba(136, 114, 70, 0.54)';
+            else if (lf.kind === 'mountain') octx.fillStyle = 'rgba(84, 76, 63, 0.6)';
+            else octx.fillStyle = 'rgba(92, 96, 66, 0.45)';
+          } else {
+            if (lf.kind === 'forest') octx.fillStyle = 'rgba(187, 226, 179, 0.56)';
+            else if (lf.kind === 'desert') octx.fillStyle = 'rgba(246, 232, 198, 0.5)';
+            else if (lf.kind === 'mountain') octx.fillStyle = 'rgba(218, 224, 230, 0.45)';
+            else octx.fillStyle = 'rgba(235, 228, 214, 0.38)';
+          }
           octx.fill(lf.path);
         }
       }
 
       // Lakes & Rivers
-      octx.fillStyle = '#aad3df';
-      octx.strokeStyle = '#89bcd0';
-      octx.lineWidth = 0.8;
+      octx.fillStyle = tactical ? '#142d46' : '#aad3df';
+      octx.strokeStyle = tactical ? '#6b94bd' : '#89bcd0';
+      octx.lineWidth = tactical ? 1.0 : 0.8;
       octx.fill(geoPaths.lakes);
       octx.stroke(geoPaths.lakes);
 
-      octx.strokeStyle = '#7cb5e8';
+      octx.strokeStyle = tactical ? '#10273d' : '#7cb5e8';
       octx.lineCap = 'round';
       octx.lineJoin = 'round';
-      octx.lineWidth = 1.5;
+      octx.lineWidth = tactical ? 2.4 : 1.5;
       octx.stroke(geoPaths.majorRivers);
+      if (tactical) {
+        octx.strokeStyle = 'rgba(125, 179, 224, 0.55)';
+        octx.lineWidth = 0.9;
+        octx.stroke(geoPaths.majorRivers);
+      }
       if (withMinorRivers) {
-        octx.lineWidth = 0.95;
+        octx.strokeStyle = tactical ? 'rgba(17, 45, 72, 0.82)' : '#7cb5e8';
+        octx.lineWidth = tactical ? 1.15 : 0.95;
         octx.stroke(geoPaths.minorRivers);
       }
 
@@ -770,29 +898,68 @@ export function TheaterCanvas({
       octx.save();
       octx.lineJoin = 'round';
       octx.lineCap = 'round';
-      octx.globalAlpha = 0.72;
-      octx.lineWidth = 1.65;
-      for (const c of geoPaths.countries) {
-        octx.strokeStyle = getFactionDef(c.id).color;
-        octx.stroke(c.path);
+      if (tactical) {
+        octx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+        octx.lineWidth = 3.2;
+        for (const c of geoPaths.countries) octx.stroke(c.path);
+        octx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        octx.lineWidth = 1.65;
+        for (const c of geoPaths.countries) octx.stroke(c.path);
+      } else {
+        octx.globalAlpha = 0.72;
+        octx.lineWidth = 1.65;
+        for (const c of geoPaths.countries) {
+          octx.strokeStyle = getFactionDef(c.id).color;
+          octx.stroke(c.path);
+        }
       }
       octx.restore();
 
       // Road Network & Sea Lanes
       octx.lineCap = 'round';
-      octx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
-      octx.lineWidth = 2.0;
-      octx.stroke(geoPaths.roads);
+      if (tactical) {
+        octx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+        octx.lineWidth = 1.15;
+        octx.stroke(geoPaths.roads);
 
-      octx.strokeStyle = 'rgba(148, 163, 184, 0.52)';
-      octx.lineWidth = 0.9;
-      octx.stroke(geoPaths.roads);
+        octx.strokeStyle = 'rgba(226, 232, 240, 0.36)';
+        octx.lineWidth = 0.9;
+        octx.setLineDash([4, 5]);
+        octx.stroke(geoPaths.seaLanes);
+        octx.setLineDash([]);
 
-      octx.strokeStyle = 'rgba(59, 130, 246, 0.3)';
-      octx.lineWidth = 1.0;
-      octx.setLineDash([4, 5]);
-      octx.stroke(geoPaths.seaLanes);
-      octx.setLineDash([]);
+        // Tactical river-crossing bridge notches
+        for (const rc of geoPaths.riverCrossings) {
+          octx.save();
+          octx.translate(rc.x, rc.y);
+          octx.rotate(rc.angle);
+          octx.fillStyle = '#0f172a';
+          octx.fillRect(-3.8, -2.6, 7.6, 5.2);
+          octx.strokeStyle = '#ffffff';
+          octx.lineWidth = 1.1;
+          octx.beginPath();
+          octx.moveTo(-4, -2.2);
+          octx.lineTo(4, -2.2);
+          octx.moveTo(-4, 2.2);
+          octx.lineTo(4, 2.2);
+          octx.stroke();
+          octx.restore();
+        }
+      } else {
+        octx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+        octx.lineWidth = 2.0;
+        octx.stroke(geoPaths.roads);
+
+        octx.strokeStyle = 'rgba(148, 163, 184, 0.52)';
+        octx.lineWidth = 0.9;
+        octx.stroke(geoPaths.roads);
+
+        octx.strokeStyle = 'rgba(59, 130, 246, 0.3)';
+        octx.lineWidth = 1.0;
+        octx.setLineDash([4, 5]);
+        octx.stroke(geoPaths.seaLanes);
+        octx.setLineDash([]);
+      }
 
       return off;
     };
@@ -800,6 +967,13 @@ export function TheaterCanvas({
     let detailBaseCanvas: HTMLCanvasElement | null = null;
     let detailZoomedCanvas: HTMLCanvasElement | null = null;
     let forceRedraw = true;
+
+    invalidateCachesRef.current = () => {
+      bgCanvasRef.current = null;
+      detailBaseCanvas = null;
+      detailZoomedCanvas = null;
+      forceRedraw = true;
+    };
 
     const scheduleDraw = () => {
       forceRedraw = true;
@@ -854,7 +1028,8 @@ export function TheaterCanvas({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      ctx.fillStyle = '#aad3df';
+      const tactical = artStyleRef.current === 'tactical';
+      ctx.fillStyle = tactical ? '#2d4c6b' : '#aad3df';
       ctx.fillRect(0, 0, vw, vh);
 
       const fitScale = getFitScale(vw, vh);
@@ -869,15 +1044,15 @@ export function TheaterCanvas({
       ctx.scale(scale, scale);
       ctx.translate(-BASE_W / 2 - camRef.current.x, -BASE_H / 2 - camRef.current.y);
 
-      // 1. Light Road-View Ocean & Surrounding Context Land
+      // 1. Ocean & Surrounding Context Land
       if (!bgCanvasRef.current) {
-        bgCanvasRef.current = buildBackgroundLayer();
+        bgCanvasRef.current = buildBackgroundLayer(tactical);
       }
       ctx.drawImage(bgCanvasRef.current, 0, 0, BASE_W, BASE_H);
 
       const geoPaths = getGeoPathCache();
 
-      // 2. Province Polygons — pale neutral land gently tinted with country hue
+      // 2. Province Polygons — pale neutral land (Road) vs tactical olive/relief blend (Tactical)
       for (const def of PROVINCE_DEFS) {
         if (def.isSea) continue;
         const path = geoPaths.provinces.get(def.id);
@@ -890,29 +1065,47 @@ export function TheaterCanvas({
         const isHovered = hoverProvinceRef.current === def.id;
         const isFogged = visibleIds !== null && !visibleIds.has(def.id);
 
-        const baseBlend =
-          pState.owner === NEUTRAL_FACTION_ID
-            ? '#edeef0'
-            : blendHex('#f4f5f6', fDef.color, isSelected ? 0.34 : isHovered ? 0.27 : 0.2);
+        let baseBlend: string;
+        if (tactical) {
+          baseBlend =
+            pState.owner === NEUTRAL_FACTION_ID
+              ? '#4b5643'
+              : blendHex('#3a5f37', fDef.color, isSelected ? 0.5 : isHovered ? 0.42 : 0.3);
+        } else {
+          baseBlend =
+            pState.owner === NEUTRAL_FACTION_ID
+              ? '#edeef0'
+              : blendHex('#f4f5f6', fDef.color, isSelected ? 0.34 : isHovered ? 0.27 : 0.2);
+        }
 
         ctx.fillStyle = baseBlend;
         ctx.fill(path);
         if (isFogged) {
-          ctx.fillStyle = 'rgba(203, 213, 225, 0.45)';
+          ctx.fillStyle = tactical ? 'rgba(11, 20, 32, 0.48)' : 'rgba(203, 213, 225, 0.45)';
           ctx.fill(path);
         }
 
         ctx.lineWidth = isSelected ? 2.1 : isHovered ? 1.35 : 0.7;
-        ctx.strokeStyle = isSelected ? '#1a73e8' : isHovered ? '#475569' : '#9aa0a6';
+        ctx.strokeStyle = isSelected
+          ? tactical
+            ? '#38bdf8'
+            : '#1a73e8'
+          : isHovered
+            ? tactical
+              ? 'rgba(241, 245, 249, 0.85)'
+              : '#475569'
+            : tactical
+              ? 'rgba(255, 255, 255, 0.28)'
+              : '#9aa0a6';
         ctx.stroke(path);
       }
 
       // 3-5. Pre-rendered Natural Earth Landforms, Lakes, Rivers, Borders & Roads
       if (zoom >= 1.08) {
-        if (!detailZoomedCanvas) detailZoomedCanvas = buildDetailLayer(true);
+        if (!detailZoomedCanvas) detailZoomedCanvas = buildDetailLayer(true, tactical);
         ctx.drawImage(detailZoomedCanvas, 0, 0, BASE_W, BASE_H);
       } else {
-        if (!detailBaseCanvas) detailBaseCanvas = buildDetailLayer(false);
+        if (!detailBaseCanvas) detailBaseCanvas = buildDetailLayer(false, tactical);
         ctx.drawImage(detailBaseCanvas, 0, 0, BASE_W, BASE_H);
       }
 
@@ -1028,17 +1221,52 @@ export function TheaterCanvas({
 
         if (def.isSea) {
           ctx.save();
-          ctx.strokeStyle = isSelected || isHovered ? '#1a73e8' : 'rgba(59, 130, 246, 0.42)';
+          ctx.strokeStyle = tactical
+            ? isSelected || isHovered
+              ? '#38bdf8'
+              : 'rgba(186, 230, 253, 0.4)'
+            : isSelected || isHovered
+              ? '#1a73e8'
+              : 'rgba(59, 130, 246, 0.42)';
           ctx.lineWidth = 1.2;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, isSelected ? 14 : 9, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = '#336785';
+          ctx.fillStyle = tactical ? 'rgba(186, 230, 253, 0.8)' : '#336785';
           ctx.font = '600 9.5px "Inter", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText(def.name.toUpperCase(), pt.x, pt.y + 20);
           ctx.restore();
           continue;
+        }
+
+        // Tactical urban hex / radial city cluster
+        if (tactical && (def.isCapital || def.vpValue >= 7 || zoom >= 1.15)) {
+          ctx.save();
+          ctx.translate(pt.x, pt.y);
+          const hexR = def.isCapital ? 15 : 10.5;
+          ctx.strokeStyle = 'rgba(217, 249, 157, 0.38)';
+          ctx.fillStyle = 'rgba(163, 230, 53, 0.14)';
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) {
+            const ang = (Math.PI / 3) * i;
+            const hx = Math.cos(ang) * hexR;
+            const hy = Math.sin(ang) * hexR;
+            if (i === 0) ctx.moveTo(hx, hy);
+            else ctx.lineTo(hx, hy);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) {
+            const ang = (Math.PI / 3) * i;
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(ang) * hexR, Math.sin(ang) * hexR);
+          }
+          ctx.stroke();
+          ctx.restore();
         }
 
         if (pState.underAttackTimer > 0) {
@@ -1062,7 +1290,7 @@ export function TheaterCanvas({
         if (pState.productionQueue.length > 0 && pState.owner === st.playerFaction) {
           const item = pState.productionQueue[0];
           const frac = Math.max(0, Math.min(1, 1 - item.remainingSec / Math.max(1, item.totalSec)));
-          ctx.strokeStyle = '#1a73e8';
+          ctx.strokeStyle = tactical ? '#38bdf8' : '#1a73e8';
           ctx.lineWidth = 2.4;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 12, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
@@ -1075,13 +1303,13 @@ export function TheaterCanvas({
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, r + 1.8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = isSelected ? '#1a73e8' : fDef.color;
+        ctx.fillStyle = isSelected ? (tactical ? '#38bdf8' : '#1a73e8') : fDef.color;
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
         ctx.fill();
 
         if (def.isCapital) {
-          ctx.strokeStyle = fDef.color;
+          ctx.strokeStyle = tactical ? '#ffffff' : fDef.color;
           ctx.lineWidth = 1.5;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, r + 4.0, 0, Math.PI * 2);
@@ -1092,16 +1320,24 @@ export function TheaterCanvas({
           ctx.fill();
         }
 
-        // Road-map city label: Name(VP)
+        // City label: Name(VP)
         const showLabel = def.isCapital || def.vpValue >= 8 || zoom >= 1.05 || isSelected || isHovered;
         if (showLabel) {
           const cityLabel = `${def.name}(${def.vpValue})`;
           ctx.font = def.isCapital ? '700 10.5px "Inter", sans-serif' : '600 9.5px "Inter", sans-serif';
           ctx.textAlign = 'center';
-          ctx.lineWidth = 3.2;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+          ctx.lineWidth = tactical ? 3.5 : 3.2;
+          ctx.strokeStyle = tactical ? 'rgba(9, 14, 22, 0.92)' : 'rgba(255, 255, 255, 0.94)';
           ctx.strokeText(cityLabel, pt.x, pt.y + (def.isCapital ? 19 : 15));
-          ctx.fillStyle = isSelected ? '#1a73e8' : def.isCapital ? '#111827' : '#374151';
+          ctx.fillStyle = tactical
+            ? isSelected
+              ? '#7dd3fc'
+              : '#f8fafc'
+            : isSelected
+              ? '#1a73e8'
+              : def.isCapital
+                ? '#111827'
+                : '#374151';
           ctx.fillText(cityLabel, pt.x, pt.y + (def.isCapital ? 19 : 15));
         }
 
@@ -1110,39 +1346,92 @@ export function TheaterCanvas({
           const spec = def.resourceSpecialty ?? 'supplies';
           const specMeta = RESOURCE_META[spec];
           const badges: Array<{ txt: string; fg: string; bg: string }> = [];
-          badges.push({ txt: specMeta.short, fg: specMeta.color, bg: '#ffffff' });
-          if (def.isCoastal) badges.push({ txt: '⚓', fg: '#0369a1', bg: '#e0f2fe' });
-          if ((pState.buildings.airbase ?? 0) > 0) badges.push({ txt: `✈${pState.buildings.airbase}`, fg: '#1d4ed8', bg: '#eff6ff' });
-          if ((pState.buildings.antiair ?? 0) > 0) badges.push({ txt: `AA${pState.buildings.antiair}`, fg: '#0369a1', bg: '#e0f2fe' });
-          if ((pState.buildings.silo ?? 0) > 0) badges.push({ txt: `S${pState.buildings.silo}`, fg: '#b45309', bg: '#fef3c7' });
+          badges.push({
+            txt: specMeta.short,
+            fg: tactical ? '#ffffff' : specMeta.color,
+            bg: tactical ? specMeta.color : '#ffffff',
+          });
+          if (def.isCoastal) {
+            badges.push({
+              txt: '⚓',
+              fg: tactical ? '#ffffff' : '#0369a1',
+              bg: tactical ? '#0c4a6e' : '#e0f2fe',
+            });
+          }
+          if ((pState.buildings.airbase ?? 0) > 0) {
+            badges.push({
+              txt: `✈${pState.buildings.airbase}`,
+              fg: tactical ? '#ffffff' : '#1d4ed8',
+              bg: tactical ? '#1e40af' : '#eff6ff',
+            });
+          }
+          if ((pState.buildings.antiair ?? 0) > 0) {
+            badges.push({
+              txt: `AA${pState.buildings.antiair}`,
+              fg: tactical ? '#ffffff' : '#0369a1',
+              bg: tactical ? '#0369a1' : '#e0f2fe',
+            });
+          }
+          if ((pState.buildings.silo ?? 0) > 0) {
+            badges.push({
+              txt: `S${pState.buildings.silo}`,
+              fg: tactical ? '#ffffff' : '#b45309',
+              bg: tactical ? '#92400e' : '#fef3c7',
+            });
+          }
           if ((st.officers ?? []).some((o) => o.provinceId === def.id && (o.owner === st.playerFaction || visibleIds === null || visibleIds.has(def.id)))) {
-            badges.push({ txt: '★', fg: '#b45309', bg: '#fef3c7' });
+            badges.push({
+              txt: '★',
+              fg: tactical ? '#fef08a' : '#b45309',
+              bg: tactical ? '#78350f' : '#fef3c7',
+            });
           }
 
           if (badges.length > 0) {
             ctx.font = '700 7.5px "Inter", sans-serif';
             const labelY = pt.y + (def.isCapital ? 28 : 24);
-            let totalW = 0;
-            const widths = badges.map((b) => {
-              const w = ctx.measureText(b.txt).width + 6;
-              totalW += w + 2;
-              return w;
-            });
-            let curX = pt.x - totalW / 2;
-            badges.forEach((b, idx) => {
-              const bw = widths[idx];
-              ctx.fillStyle = b.bg;
-              ctx.strokeStyle = 'rgba(148, 163, 184, 0.7)';
-              ctx.lineWidth = 0.6;
-              ctx.beginPath();
-              ctx.roundRect(curX, labelY - 7, bw, 10, 2.5);
-              ctx.fill();
-              ctx.stroke();
-              ctx.fillStyle = b.fg;
-              ctx.textAlign = 'center';
-              ctx.fillText(b.txt, curX + bw / 2, labelY + 0.5);
-              curX += bw + 2;
-            });
+            if (tactical) {
+              // Compact diamond / angled tactical badges
+              const step = 13;
+              let curX = pt.x - ((badges.length - 1) * step) / 2;
+              badges.forEach((b) => {
+                ctx.save();
+                ctx.translate(curX, labelY - 2);
+                ctx.rotate(Math.PI / 4);
+                ctx.fillStyle = b.bg;
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 0.85;
+                ctx.fillRect(-5.5, -5.5, 11, 11);
+                ctx.strokeRect(-5.5, -5.5, 11, 11);
+                ctx.restore();
+                ctx.fillStyle = b.fg;
+                ctx.textAlign = 'center';
+                ctx.fillText(b.txt.slice(0, 3), curX, labelY + 0.5);
+                curX += step;
+              });
+            } else {
+              let totalW = 0;
+              const widths = badges.map((b) => {
+                const w = ctx.measureText(b.txt).width + 6;
+                totalW += w + 2;
+                return w;
+              });
+              let curX = pt.x - totalW / 2;
+              badges.forEach((b, idx) => {
+                const bw = widths[idx];
+                ctx.fillStyle = b.bg;
+                ctx.strokeStyle = 'rgba(148, 163, 184, 0.7)';
+                ctx.lineWidth = 0.6;
+                ctx.beginPath();
+                ctx.roundRect(curX, labelY - 7, bw, 10, 2.5);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = b.fg;
+                ctx.textAlign = 'center';
+                ctx.fillText(b.txt, curX + bw / 2, labelY + 0.5);
+                curX += bw + 2;
+              });
+            }
           }
         }
       }
@@ -1308,11 +1597,19 @@ export function TheaterCanvas({
   }, [stateRef]);
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#aad3df]">
+    <div
+      ref={containerRef}
+      className={`relative h-full w-full overflow-hidden ${
+        artStyle === 'tactical' ? 'bg-[#2d4c6b]' : 'bg-[#aad3df]'
+      }`}
+    >
       <canvas
         ref={canvasRef}
         data-testid="theater-canvas"
-        aria-label="South and East Asia Road-View Theater Map (India Point of View)"
+        data-art-style={artStyle}
+        aria-label={`South and East Asia ${
+          artStyle === 'tactical' ? 'Military Tactical' : 'Road-View'
+        } Theater Map (India Point of View)`}
         className="block h-full w-full cursor-grab active:cursor-grabbing"
       />
 

@@ -2,6 +2,8 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type GameMode = 'campaign' | 'spectator';
 
+export type MapArtStyle = 'road' | 'tactical';
+
 export type FactionId = string;
 
 export type BotStrategyId =

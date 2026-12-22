@@ -56,8 +56,7 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
   const nation = gameState.nations[unit.owner];
   const fDef = getFactionDef(unit.owner);
   const stats = getArmyCombatStats(unit, nation, gameState);
-  const isPlayerUnit =
-    unit.owner === gameState.playerFaction && gameState.gameMode !== 'spectator';
+  const isPlayerUnit = unit.owner === gameState.playerFaction;
 
   const currentProv = PROVINCE_MAP[unit.provinceId];
   const destProv = unit.toProvinceId
@@ -296,7 +295,7 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
       ) : (
         <div className="mt-3 border-t border-slate-200 pt-2 text-[11px] text-slate-500">
           {gameState.gameMode === 'spectator'
-            ? 'Spectator View · AI-commanded regiment'
+            ? `AI-commanded regiment (${fDef.shortName}) — switch focus nation top-left to issue manual orders`
             : 'Hostile/Neutral formation intelligence'}
         </div>
       )}

@@ -638,7 +638,7 @@ export function executeStrategy(
   for (const m of moves) {
     if (!validOwnUnitIds.has(m.unitId)) continue;
     const unit = perception.ownUnits.find((u) => u.id === m.unitId);
-    if (!unit) continue;
+    if (!unit || unit.toProvinceId) continue;
     const route = findRoute(unit.provinceId, m.targetProvinceId, UNIT_DEFS[unit.type].domain);
     if (route && route.length > 0) {
       actions.push({

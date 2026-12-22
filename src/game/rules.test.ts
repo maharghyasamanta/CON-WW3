@@ -510,3 +510,39 @@ test('Stage 6: 100+ headless matches with swapped starting positions finish with
     assert.ok(row.avgVp > 0, `${row.botId} should hold positive VP`);
   }
 });
+
+test('Stage U0: AI vs AI spectator live interference preserves manual transit orders while bots keep running', () => {
+  const state = createInitialGameState('india', 'LiveInterference', 4, {
+    gameMode: 'spectator',
+    botAssignments: {
+      india: 'legend_3',
+      china: 'kuldeep',
+    },
+    seed: 4242,
+  });
+  state.phase = 'playing';
+
+  // Switch focused nation to China and issue manual move + research + diplomacy interference
+  state.playerFaction = 'china';
+  const chnUnit = state.units.find((u) => u.owner === 'china' && !u.toProvinceId)!;
+  assert.ok(chnUnit);
+  const moveTarget = PROVINCE_MAP[chnUnit.provinceId].neighbors[0];
+  const moveRes = issueMoveOrder(state, chnUnit.id, moveTarget, 'china');
+  assert.equal(moveRes.ok, true);
+  const expectedTo = chnUnit.toProvinceId;
+  assert.ok(expectedTo);
+
+  const techRes = startResearch(state, 'china', 'inf_motorized');
+  assert.equal(techRes.ok, true);
+  const diploRes = setDiplomacy(state, 'china', 'pakistan', 'pact');
+  assert.equal(diploRes.ok, true);
+
+  // Advance across an hourly AI tick: China's bot still acts on other idle slots/units,
+  // while the manually ordered unit keeps its exact in-transit destination.
+  state.simTimeSec = SECONDS_PER_GAME_HOUR - 0.01;
+  stepSimulation(state, 0.05);
+
+  assert.equal(chnUnit.toProvinceId, expectedTo, 'Bot must not override manual in-transit move');
+  assert.equal(state.nations.china.diplomacy.pakistan, 'pact');
+  assert.ok(state.nations.china.tech.activeSlots.some((s) => s.techId === 'inf_motorized'));
+});

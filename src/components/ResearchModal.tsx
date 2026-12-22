@@ -32,7 +32,6 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
 }) => {
   const [activeBranch, setActiveBranch] = useState<TechBranch>('infantry');
   const nation = gameState.nations[gameState.playerFaction];
-  const readOnly = gameState.gameMode === 'spectator';
 
   const branchNodes = useMemo(
     () => TECH_NODES.filter((n) => n.branch === activeBranch),
@@ -480,19 +479,17 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={readOnly || !selectedCheck.ok}
+                  disabled={!selectedCheck.ok}
                   onClick={() => onStartResearch(selectedNode.id)}
                   className={`w-full rounded-xl px-4 py-2.5 text-xs font-bold transition ${
-                    !readOnly && selectedCheck.ok
+                    selectedCheck.ok
                       ? 'bg-blue-600 text-white hover:bg-blue-700 cursor-pointer shadow-sm'
                       : 'bg-slate-100 text-slate-500 cursor-not-allowed'
                   }`}
                 >
-                  {readOnly
-                    ? 'Spectator Mode (Read-Only)'
-                    : selectedCheck.ok
-                      ? `Start Research (${formatDuration(selectedNode.researchSec)})`
-                      : selectedCheck.reason}
+                  {selectedCheck.ok
+                    ? `Start Research (${formatDuration(selectedNode.researchSec)})`
+                    : selectedCheck.reason}
                 </button>
               )}
             </div>

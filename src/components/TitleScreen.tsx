@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, Compass, Eye, Play, RotateCcw, Swords } from 'lucide-react';
+import { Bot, Compass, Eye, Play, RotateCcw, Settings, Swords } from 'lucide-react';
 import { BOT_STRATEGY_LIST } from '../game/ai';
 import { ARENA_LIST, COUNTRY_LIST, DEFAULT_ARENA_ID, getFactionDef } from '../game/mapData';
 import { ArenaId, BotStrategyId, FactionId, GameSpeed } from '../game/types';
@@ -21,6 +21,7 @@ interface TitleScreenProps {
   onChangeCommander: (name: string) => void;
   onStartCampaign: (speed: GameSpeed) => void;
   onResumeCampaign: () => void;
+  onOpenSettings: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -39,6 +40,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onChangeCommander,
   onStartCampaign,
   onResumeCampaign,
+  onOpenSettings,
 }) => {
   const chosenDef = getFactionDef(selectedFaction);
   const chosenArena = ARENA_LIST.find((a) => a.id === selectedArenaId) ?? ARENA_LIST[0];
@@ -98,6 +100,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 Bot vs Bot Spectator
               </button>
             </div>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label="Theater Settings"
+              title="Theater Settings (Map Art Design)"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
           </div>
         </div>
 

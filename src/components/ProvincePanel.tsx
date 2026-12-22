@@ -80,11 +80,7 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
 
   const ownerDef = pState ? getFactionDef(pState.owner) : null;
   const playerNation = gameState.nations[gameState.playerFaction];
-  const isOwned = Boolean(
-    pState &&
-      pState.owner === gameState.playerFaction &&
-      gameState.gameMode !== 'spectator'
-  );
+  const isOwned = Boolean(pState && pState.owner === gameState.playerFaction);
 
   const unitsHere = useMemo(() => {
     if (!provinceId) return [];
@@ -449,7 +445,7 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
         )}
 
         {/* Strategic Missiles */}
-        {(isOwned && siloLvl >= 1) || (hasSsbnHere && gameState.gameMode !== 'spectator') ? (
+        {(isOwned && siloLvl >= 1) || hasSsbnHere ? (
           <div className="space-y-2 border-t border-slate-200 pt-3">
             <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <span className="flex items-center gap-1.5">

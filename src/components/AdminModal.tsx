@@ -52,7 +52,6 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   const nation = gameState.nations[gameState.playerFaction];
   const factionDef = getFactionDef(gameState.playerFaction);
-  const readOnly = gameState.gameMode === 'spectator';
 
   const ownedProvinces = useMemo(() => {
     return PROVINCE_DEFS.filter(
@@ -283,10 +282,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
-                                disabled={readOnly}
                                 onClick={() => toggleRowAction(def.id, 'build')}
                                 title="Construct infrastructure"
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-45 ${
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
                                   isExpanded && expandedRow?.mode === 'build'
                                     ? 'border-blue-600 bg-blue-600 text-white'
                                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -297,10 +295,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                               </button>
                               <button
                                 type="button"
-                                disabled={readOnly}
                                 onClick={() => toggleRowAction(def.id, 'produce')}
                                 title="Mobilize units"
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-45 ${
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
                                   isExpanded && expandedRow?.mode === 'produce'
                                     ? 'border-blue-600 bg-blue-600 text-white'
                                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -311,10 +308,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                               </button>
                               <button
                                 type="button"
-                                disabled={readOnly}
                                 onClick={() => toggleRowAction(def.id, 'rally')}
                                 title="Set automatic rally point"
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-45 ${
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
                                   isExpanded && expandedRow?.mode === 'rally'
                                     ? 'border-blue-600 bg-blue-600 text-white'
                                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'

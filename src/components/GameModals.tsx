@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, Play, RotateCcw, Trophy } from 'lucide-react';
+import { Award, Play, RotateCcw, Settings, Trophy } from 'lucide-react';
 import { getBotStrategy } from '../game/ai';
 import { getFactionDef } from '../game/mapData';
 import { CampaignStats, GameState } from '../game/types';
@@ -9,12 +9,14 @@ interface GameModalsProps {
   gameState: GameState;
   onResume: () => void;
   onRestart: () => void;
+  onOpenSettings: () => void;
 }
 
 export const GameModals: React.FC<GameModalsProps> = ({
   gameState,
   onResume,
   onRestart,
+  onOpenSettings,
 }) => {
   if (gameState.phase === 'paused') {
     return (
@@ -35,6 +37,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
             >
               <Play className="h-4 w-4" />
               Resume Simulation
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Settings className="h-4 w-4" />
+              Theater Settings (Map Art)
             </button>
             <button
               type="button"
