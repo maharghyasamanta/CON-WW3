@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Bot, Compass, Eye, Play, RotateCcw, Settings, Swords } from 'lucide-react';
 import { BOT_STRATEGY_LIST } from '../game/ai';
 import {
@@ -59,6 +59,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     doctrineAssignments[selectedFaction] ?? chosenDef.militaryDoctrine ?? 'european';
   const chosenDoctrineDef = DOCTRINE_CONFIG[chosenDoctrine];
   const chosenArena = ARENA_LIST.find((a) => a.id === selectedArenaId) ?? ARENA_LIST[0];
+  const [regionFilter, setRegionFilter] = useState<string>('all');
+
+  const filteredCountries = useMemo(() => {
+    if (regionFilter === 'all') return COUNTRY_LIST;
+    const regions: Record<string, string[]> = {
+      south_asia: ['india', 'pakistan', 'bangladesh', 'nepal', 'bhutan', 'sri_lanka', 'maldives', 'afghanistan'],
+      central_north: ['russia', 'kazakhstan', 'mongolia', 'uzbekistan', 'turkmenistan', 'kyrgyzstan', 'tajikistan'],
+      gulf: ['iran', 'oman', 'uae'],
+      east_asia: ['china', 'north_korea', 'south_korea', 'japan', 'taiwan'],
+      se_asia: ['myanmar', 'laos', 'vietnam', 'thailand', 'cambodia', 'malaysia', 'brunei', 'philippines', 'indonesia'],
+    };
+    const allowed = new Set(regions[regionFilter] ?? []);
+    return COUNTRY_LIST.filter((c) => allowed.has(c.id));
+  }, [regionFilter]);
 
   return (
     <div className="relative flex min-h-screen w-full items-center justify-center overflow-y-auto bg-[#aad3df] p-5">
@@ -83,7 +97,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 IRON MERIDIAN: WW3
               </h1>
               <p className="text-xs font-medium text-slate-500">
-                South & East Asia Theater · Grand Strategy Simulation
+                Pan-Asia Theater · {COUNTRY_LIST.length} Nations · Grand Strategy Simulation
               </p>
             </div>
           </div>
@@ -131,20 +145,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <div className="mt-5 grid gap-6 lg:grid-cols-12">
           {/* Left 7 Cols: Country Grid or Spectator Bot Picker */}
           <div className="lg:col-span-7 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 {gameMode === 'campaign'
-                  ? 'Select Nation Command (10 Powers)'
-                  : 'Assign Bot Leaders Per Country (16 Strategies)'}
+                  ? `Select Nation Command (${COUNTRY_LIST.length} Powers)`
+                  : `Assign Bot Leaders (${COUNTRY_LIST.length} Nations · 16 Strategies)`}
               </h2>
               <span className="font-mono-nums text-[11px] text-slate-500">
                 India POV Borders · Natural Earth
               </span>
             </div>
 
+            <div className="flex flex-wrap gap-1">
+              {[
+                { id: 'all', label: 'All (32)' },
+                { id: 'south_asia', label: 'South Asia' },
+                { id: 'central_north', label: 'Central & North' },
+                { id: 'gulf', label: 'Gulf' },
+                { id: 'east_asia', label: 'East Asia' },
+                { id: 'se_asia', label: 'SE Asia' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRegionFilter(tab.id)}
+                  className={`rounded-lg px-2.5 py-1 text-[10.5px] font-semibold transition cursor-pointer ${
+                    regionFilter === tab.id
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             {gameMode === 'campaign' ? (
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-2">
-                {COUNTRY_LIST.map((f) => {
+              <div className="grid max-h-[340px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                {filteredCountries.map((f) => {
                   const active = selectedFaction === f.id;
                   const doc: MilitaryDoctrine =
                     doctrineAssignments[f.id] ?? f.militaryDoctrine ?? 'european';
@@ -193,14 +231,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             ) : (
               <div className="grid max-h-[340px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-                {COUNTRY_LIST.map((f) => {
+                {filteredCountries.map((f) => {
                   const assigned = botAssignments[f.id] ?? 'standard';
                   const doc: MilitaryDoctrine =
                     doctrineAssignments[f.id] ?? f.militaryDoctrine ?? 'european';
                   return (
                     <div
                       key={f.id}
-                      className={`flex items-center justify-between gap-1.5 rounded-xl border p-2 ${
+                      className={`flex flex-col gap-1.5 rounded-xl border p-2.5 ${
                         selectedFaction === f.id
                           ? 'border-blue-500 bg-blue-50/60'
                           : 'border-slate-200 bg-slate-50/60'
@@ -209,22 +247,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       <button
                         type="button"
                         onClick={() => onSelectFaction(f.id)}
-                        className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+                        className="flex w-full items-center gap-2 min-w-0 text-left cursor-pointer"
                       >
                         <NationFlag factionId={f.id} size="sm" />
                         <span className="truncate text-xs font-bold text-slate-900">
-                          {f.shortName}
+                          {f.name}
                         </span>
                       </button>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 w-full">
                         <select
                           aria-label={`Doctrine for ${f.name}`}
                           value={doc}
                           onChange={(e) =>
                             onSetDoctrineAssignment(f.id, e.target.value as MilitaryDoctrine)
                           }
-                          className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-700 outline-none focus:border-blue-500"
+                          className="shrink-0 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
                         >
                           {DOCTRINE_LIST.map((d) => (
                             <option key={d.id} value={d.id}>
@@ -238,7 +276,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                           onChange={(e) =>
                             onSetBotAssignment(f.id, e.target.value as BotStrategyId)
                           }
-                          className="max-w-[116px] rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[10.5px] font-medium text-slate-800 outline-none focus:border-blue-500"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[10.5px] font-medium text-slate-800 outline-none focus:border-blue-500 cursor-pointer"
                         >
                           {BOT_STRATEGY_LIST.map((b) => (
                             <option key={b.id} value={b.id}>

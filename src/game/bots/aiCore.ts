@@ -432,11 +432,12 @@ export function getAdjacentProvincesForDomain(provinceId: string, domain: 'land'
 export function findShortestDomainTarget(
   fromId: string,
   candidates: string[],
-  domain: 'land' | 'sea' | 'air'
+  domain: 'land' | 'sea' | 'air',
+  perception?: CountryView
 ): { targetId: string; hops: number } | null {
   let best: { targetId: string; hops: number } | null = null;
   for (const cid of candidates) {
-    const route = findRoute(fromId, cid, domain);
+    const route = findRoute(fromId, cid, domain, perception);
     if (!route || route.length === 0) continue;
     if (!best || route.length < best.hops) {
       best = { targetId: cid, hops: route.length };
@@ -754,7 +755,7 @@ export function executeStrategy(
     ) {
       continue;
     }
-    const route = findRoute(unit.provinceId, m.targetProvinceId, UNIT_DEFS[unit.type].domain);
+    const route = findRoute(unit.provinceId, m.targetProvinceId, UNIT_DEFS[unit.type].domain, perception);
     if (route && route.length > 0) {
       moveTargetsByUnit.set(m.unitId, m.targetProvinceId);
     }
@@ -1021,7 +1022,7 @@ function coordinateConquestMoves(
           : plan.stagingProvinceId;
 
     if (!destId || destId === unit.provinceId) continue;
-    const route = findRoute(unit.provinceId, destId, 'land');
+    const route = findRoute(unit.provinceId, destId, 'land', perception);
     if (route && route.length > 0) {
       extra.push({ unitId: unit.id, targetProvinceId: destId });
     }
@@ -1742,7 +1743,7 @@ function coordinateCoalitionReliefMoves(
     const filteredDests = destCandidates.filter((id) => id !== unit.provinceId);
     if (filteredDests.length === 0) continue;
 
-    const best = findShortestDomainTarget(unit.provinceId, filteredDests, domain);
+    const best = findShortestDomainTarget(unit.provinceId, filteredDests, domain, perception);
     if (!best || best.hops > maxHops) continue;
 
     const isIdle = !existingMoves.has(unit.id);
@@ -1799,7 +1800,7 @@ function coordinateCoalitionAndHospitalMoves(
       );
       const dest = sameTypeHealthyHub ?? hospitalProvs[0];
       if (dest && dest.id !== unit.provinceId) {
-        const route = findRoute(unit.provinceId, dest.id, 'land');
+        const route = findRoute(unit.provinceId, dest.id, 'land', perception);
         if (route && route.length > 0 && route.length <= 3) {
           extra.push({ unitId: unit.id, targetProvinceId: dest.id });
           continue;
@@ -1811,7 +1812,7 @@ function coordinateCoalitionAndHospitalMoves(
     if (allyFallbackIds.length > 0 && unit.hp >= unit.maxHp * 0.65 && (domain === 'land' || domain === 'air')) {
       const destList = allyFallbackIds.filter((id) => id !== unit.provinceId);
       if (destList.length > 0) {
-        const target = findShortestDomainTarget(unit.provinceId, destList, domain);
+        const target = findShortestDomainTarget(unit.provinceId, destList, domain, perception);
         if (target && target.hops <= 8) {
           extra.push({ unitId: unit.id, targetProvinceId: target.targetId });
         }

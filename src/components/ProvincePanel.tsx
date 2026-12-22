@@ -29,11 +29,14 @@ import {
   canAfford,
   canRecruitUnit,
   formatDuration,
+  getAirfieldRangeDeg,
   getBuildingCost,
   getProvinceDistanceHops,
   getProvinceHealingPerDay,
   getProvinceIncomePerHour,
   getTeamUpRemainingSec,
+  hasAirfield,
+  isIslandProvince,
   isTeamUpActive,
 } from '../game/rules';
 import { BuildingType, GameState, MissileKind, UnitType } from '../game/types';
@@ -221,6 +224,19 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
               {aaReloadSec > 0 && (
                 <span className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-mono-nums font-semibold text-amber-800">
                   AA Reload {aaReloadSec}s
+                </span>
+              )}
+              {isIslandProvince(pDef.id) && (
+                <span
+                  className={`rounded-md border px-1.5 py-0.5 font-semibold ${
+                    hasAirfield(gameState, pDef.id)
+                      ? 'border-sky-200 bg-sky-50 text-sky-700'
+                      : 'border-amber-300 bg-amber-50 text-amber-800'
+                  }`}
+                >
+                  {hasAirfield(gameState, pDef.id)
+                    ? `✈ Airlift Range ${getAirfieldRangeDeg(pState.buildings.airbase ?? 0)}°`
+                    : '✈ Island · Build Airfield for troop airlift'}
                 </span>
               )}
             </div>

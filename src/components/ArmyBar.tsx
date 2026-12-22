@@ -30,7 +30,10 @@ import {
   getNeighborsForDomain,
   getProvinceHealingPerDay,
   getTeamUpRemainingSec,
+  hasAirfield,
+  isAirliftEdge,
   isHostile,
+  isIslandProvince,
   isTeamUpActive,
 } from '../game/rules';
 import { GameState, LoadoutId, MapArtStyle, UnitEntity } from '../game/types';
@@ -148,11 +151,20 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
     : estimateRouteEtaSec(primary, nation);
 
   const reachableNeighbors = useMemo(() => {
-    const ids = getNeighborsForDomain(primary.toProvinceId ?? primary.provinceId, primaryDef.domain);
+    const startId = primary.toProvinceId ?? primary.provinceId;
+    const ids = getNeighborsForDomain(startId, primaryDef.domain, gameState);
     return ids
-      .map((id) => ({ id, pDef: PROVINCE_MAP[id], pState: gameState.provinces[id] }))
+      .map((id) => ({
+        id,
+        pDef: PROVINCE_MAP[id],
+        pState: gameState.provinces[id],
+        isAirlift: primaryDef.domain === 'land' && isAirliftEdge(startId, id),
+      }))
       .filter((x) => Boolean(x.pDef && x.pState));
-  }, [gameState.provinces, primary.provinceId, primary.toProvinceId, primaryDef.domain]);
+  }, [gameState, primary.provinceId, primary.toProvinceId, primaryDef.domain]);
+
+  const onIsland = primaryDef.domain === 'land' && isIslandProvince(primary.provinceId);
+  const islandHasAirfield = onIsland && hasAirfield(gameState, primary.provinceId);
 
   const attackTargets = useMemo(() => {
     return reachableNeighbors.filter(({ id, pState }) => {
@@ -592,6 +604,17 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
                   AA Reload {combined.maxAaReload}s
                 </span>
               )}
+              {onIsland && (
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-semibold ${
+                    islandHasAirfield
+                      ? 'border-sky-400/50 bg-sky-500/15 text-sky-600'
+                      : 'border-amber-400/60 bg-amber-500/15 text-amber-700'
+                  }`}
+                >
+                  {islandHasAirfield ? '✈ Airlift Ready' : '✈ Build Airfield to leave island'}
+                </span>
+              )}
             </div>
 
             {isPlayerUnit && (
@@ -609,9 +632,11 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
                   <option value="">
                     {isGroup ? `Dispatch all ${units.length} to...` : 'Dispatch to...'}
                   </option>
-                  {reachableNeighbors.map(({ id, pDef, pState }) => (
+                  {reachableNeighbors.map(({ id, pDef, pState, isAirlift }) => (
                     <option key={id} value={id}>
+                      {isAirlift ? '✈ ' : ''}
                       {pDef?.name} ({getFactionDef(pState?.owner ?? 'neutral').shortName})
+                      {isAirlift ? ' [Airlift]' : ''}
                     </option>
                   ))}
                 </select>

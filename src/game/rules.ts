@@ -9,6 +9,7 @@ import {
   MAX_RESEARCH_SLOTS,
   NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
+  PROVINCE_DEFS,
   PROVINCE_MAP,
   RESOURCE_KEYS,
   RIVER_CROSSING_MODIFIER,
@@ -346,7 +347,149 @@ export function canUnitEnter(domain: Domain, target: ProvinceDef): boolean {
   return !target.isSea;
 }
 
-export function getNeighborsForDomain(provinceId: string, domain: Domain): string[] {
+export const AIRLIFT_BASE_RANGE_DEG = 22;
+export const AIRLIFT_RANGE_PER_LEVEL_DEG = 6;
+
+let cachedLandComponents: { compById: Map<string, number>; mainlandComp: number } | null = null;
+
+function getLandComponents(): { compById: Map<string, number>; mainlandComp: number } {
+  if (cachedLandComponents) return cachedLandComponents;
+  const compById = new Map<string, number>();
+  const compSize = new Map<number, number>();
+  let nextComp = 1;
+  for (const def of PROVINCE_DEFS) {
+    if (def.isSea || compById.has(def.id)) continue;
+    const compId = nextComp++;
+    const queue = [def.id];
+    compById.set(def.id, compId);
+    let count = 0;
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      count += 1;
+      const curDef = PROVINCE_MAP[cur];
+      if (!curDef) continue;
+      for (const nid of curDef.neighbors) {
+        const nDef = PROVINCE_MAP[nid];
+        if (!nDef || nDef.isSea || compById.has(nid)) continue;
+        compById.set(nid, compId);
+        queue.push(nid);
+      }
+    }
+    compSize.set(compId, count);
+  }
+  let mainlandComp = 1;
+  let maxSize = -1;
+  for (const [cid, sz] of compSize.entries()) {
+    if (sz > maxSize) {
+      maxSize = sz;
+      mainlandComp = cid;
+    }
+  }
+  cachedLandComponents = { compById, mainlandComp };
+  return cachedLandComponents;
+}
+
+export function isSameLandmass(aId: string, bId: string): boolean {
+  const { compById } = getLandComponents();
+  const ca = compById.get(aId);
+  const cb = compById.get(bId);
+  return ca !== undefined && cb !== undefined && ca === cb;
+}
+
+export function isIslandProvince(provinceId: string): boolean {
+  const def = PROVINCE_MAP[provinceId];
+  if (!def || def.isSea) return false;
+  const { compById, mainlandComp } = getLandComponents();
+  const comp = compById.get(provinceId);
+  return comp !== undefined && comp !== mainlandComp;
+}
+
+export interface AirfieldLookupState {
+  provinces: Record<string, { buildings?: Partial<Record<BuildingType, number>> | null } | undefined>;
+}
+
+export function hasAirfield(state: AirfieldLookupState | undefined, provinceId: string): boolean {
+  return Boolean(state && (state.provinces[provinceId]?.buildings?.airbase ?? 0) > 0);
+}
+
+export function getAirfieldRangeDeg(level: number): number {
+  if (level <= 0) return 0;
+  return AIRLIFT_BASE_RANGE_DEG + Math.max(0, level - 1) * AIRLIFT_RANGE_PER_LEVEL_DEG;
+}
+
+export function isAirliftEdge(fromId: string, toId: string): boolean {
+  const a = PROVINCE_MAP[fromId];
+  const b = PROVINCE_MAP[toId];
+  if (!a || !b || a.isSea || b.isSea || fromId === toId) return false;
+  return !a.neighbors.includes(toId);
+}
+
+export function getProvinceDistDeg(aId: string, bId: string): number {
+  const a = PROVINCE_MAP[aId];
+  const b = PROVINCE_MAP[bId];
+  if (!a || !b) return Infinity;
+  return Math.hypot(b.lat - a.lat, (b.lng - a.lng) * 0.89);
+}
+
+export function getReachableAirfieldTargets(
+  fromId: string,
+  state: AirfieldLookupState | undefined
+): string[] {
+  if (!state) return [];
+  const fromDef = PROVINCE_MAP[fromId];
+  if (!fromDef || fromDef.isSea) return [];
+  const fromLevel = state.provinces[fromId]?.buildings?.airbase ?? 0;
+  if (fromLevel <= 0) return [];
+  const maxRange = getAirfieldRangeDeg(fromLevel);
+  const results: string[] = [];
+  for (const def of PROVINCE_DEFS) {
+    if (def.isSea || def.id === fromId) continue;
+    if (isSameLandmass(fromId, def.id)) continue;
+    const toLevel = state.provinces[def.id]?.buildings?.airbase ?? 0;
+    if (toLevel <= 0) continue;
+    if (getProvinceDistDeg(fromId, def.id) <= maxRange) {
+      results.push(def.id);
+    }
+  }
+  return results;
+}
+
+export function getAirliftFailureReason(
+  fromId: string,
+  toId: string,
+  state: AirfieldLookupState | undefined
+): string | null {
+  if (!state || isSameLandmass(fromId, toId)) return null;
+  const fromDef = PROVINCE_MAP[fromId];
+  const toDef = PROVINCE_MAP[toId];
+  if (!fromDef || !toDef || fromDef.isSea || toDef.isSea) return null;
+
+  const { compById } = getLandComponents();
+  const fromComp = compById.get(fromId);
+  const toComp = compById.get(toId);
+
+  const fromCompHasAirfield = PROVINCE_DEFS.some(
+    (d) => !d.isSea && compById.get(d.id) === fromComp && hasAirfield(state, d.id)
+  );
+  if (!fromCompHasAirfield) {
+    return `Build an Airport / Airfield (Airbase) in ${fromDef.name} to airlift troops off this island`;
+  }
+
+  const toCompHasAirfield = PROVINCE_DEFS.some(
+    (d) => !d.isSea && compById.get(d.id) === toComp && hasAirfield(state, d.id)
+  );
+  if (!toCompHasAirfield) {
+    return `${toDef.name} needs an Airport / Airfield (Airbase) to receive airlifted troops`;
+  }
+
+  return `Upgrade Airfield level in ${fromDef.name} to extend airlift range to ${toDef.name}`;
+}
+
+export function getNeighborsForDomain(
+  provinceId: string,
+  domain: Domain,
+  state?: AirfieldLookupState
+): string[] {
   const def = PROVINCE_MAP[provinceId];
   if (!def) return [];
   if (domain === 'air') {
@@ -363,17 +506,32 @@ export function getNeighborsForDomain(provinceId: string, domain: Domain): strin
       return target && (target.isSea || target.isCoastal);
     });
   }
-  return def.neighbors.filter((id) => {
+  const land = def.neighbors.filter((id) => {
     const target = PROVINCE_MAP[id];
     return target && !target.isSea;
   });
+  if (state) {
+    const airlift = getReachableAirfieldTargets(provinceId, state);
+    if (airlift.length > 0) {
+      return Array.from(new Set<string>([...land, ...airlift]));
+    }
+  }
+  return land;
 }
 
-export function findRoute(fromId: string, toId: string, domain: Domain): string[] | null {
+export function findRoute(
+  fromId: string,
+  toId: string,
+  domain: Domain,
+  state?: AirfieldLookupState
+): string[] | null {
   if (fromId === toId) return [];
   const start = PROVINCE_MAP[fromId];
   const end = PROVINCE_MAP[toId];
   if (!start || !end || !canUnitEnter(domain, end)) return null;
+
+  // Use airfield-to-airfield airlift edges only when crossing between disconnected landmasses (islands)
+  const allowAirlift = domain === 'land' && Boolean(state) && !isSameLandmass(fromId, toId);
 
   const queue: string[][] = [[fromId]];
   const visited = new Set<string>([fromId]);
@@ -381,7 +539,7 @@ export function findRoute(fromId: string, toId: string, domain: Domain): string[
   while (queue.length > 0) {
     const path = queue.shift()!;
     const current = path[path.length - 1];
-    const neighbors = getNeighborsForDomain(current, domain);
+    const neighbors = getNeighborsForDomain(current, domain, allowAirlift ? state : undefined);
     for (const nextId of neighbors) {
       if (visited.has(nextId)) continue;
       const nextPath = [...path, nextId];
@@ -520,13 +678,15 @@ export function estimateEdgeTravelSec(
   const docSpeed = getDoctrineUnitStats(nation?.militaryDoctrine, unit.type).speedMult;
   const boostMult = unit.boostActive ? 1.35 : 1;
 
+  const airliftLeg = uDef.domain === 'land' && isAirliftEdge(fromId, toId);
   const terrain = TERRAIN_MODIFIERS[toDef.terrain ?? 'plains'];
   let terrainSpeed = 1;
-  if (uDef.domain === 'land' && !toDef.isSea) terrainSpeed = terrain.landSpeedMult;
-  else if (uDef.domain === 'air') terrainSpeed = terrain.airSpeedMult;
+  if (uDef.domain === 'land' && !toDef.isSea && !airliftLeg) terrainSpeed = terrain.landSpeedMult;
+  else if (uDef.domain === 'air' || airliftLeg) terrainSpeed = terrain.airSpeedMult;
 
   const isRiverEdge = Boolean(
     uDef.domain === 'land' &&
+      !airliftLeg &&
       !fromDef.isSea &&
       !toDef.isSea &&
       (fromDef.riverCrossings?.includes(toId) || toDef.riverCrossings?.includes(fromId))
@@ -535,7 +695,9 @@ export function estimateEdgeTravelSec(
     unit.type === 'naval_infantry' || (nation ? getNationTechLevel(nation, 'arm_amphibious') >= 1 : false);
   const riverSpeed = isRiverEdge && !ignoresRiver ? RIVER_CROSSING_MODIFIER.speedMult : 1;
 
-  const speed = uDef.speed * speedTech * loadoutSpeed * docSpeed * terrainSpeed * riverSpeed * boostMult;
+  // Airlifted land troops travel by cargo transport aircraft between airports/airfields
+  const baseUnitSpeed = airliftLeg ? Math.max(2.6, uDef.speed * 2.4) : uDef.speed;
+  const speed = baseUnitSpeed * speedTech * loadoutSpeed * docSpeed * terrainSpeed * riverSpeed * boostMult;
   const dLat = toDef.lat - fromDef.lat;
   const dLng = toDef.lng - fromDef.lng;
   const distDeg = Math.max(2.5, Math.hypot(dLat, dLng * 0.89));

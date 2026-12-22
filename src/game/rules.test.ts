@@ -105,7 +105,9 @@ import {
   getSpectatorWinner,
   getTeamUpRemainingSec,
   getVictoryPoints,
+  isAirliftEdge,
   isHostile,
+  isIslandProvince,
   isTeamUpActive,
 } from './rules';
 
@@ -120,20 +122,64 @@ const REQUIRED_COUNTRIES = [
   'afghanistan',
   'china',
   'myanmar',
+  'russia',
+  'kazakhstan',
+  'mongolia',
+  'uzbekistan',
+  'turkmenistan',
+  'kyrgyzstan',
+  'tajikistan',
+  'iran',
+  'oman',
+  'uae',
+  'north_korea',
+  'south_korea',
+  'japan',
+  'taiwan',
+  'laos',
+  'vietnam',
+  'thailand',
+  'cambodia',
+  'malaysia',
+  'brunei',
+  'philippines',
+  'indonesia',
 ];
 
-test('Stage 1: 10 India-POV Natural Earth countries, rivers/lakes/landforms, and symmetric borders', () => {
-  assert.equal(PLAYABLE_FACTIONS.length, 10);
-  assert.equal(COUNTRY_LIST.length, 10);
+const REQUIRED_SEA_ZONES = [
+  'sea_hormuz',
+  'sea_malacca',
+  'sea_java',
+  'sea_banda',
+  'sea_philippine',
+  'sea_yellow',
+  'sea_japan',
+  'sea_east_china',
+];
+
+test('Stage 1: 32 India-POV Natural Earth countries, sea chokepoints, rivers/lakes/landforms, and symmetric borders', () => {
+  assert.equal(PLAYABLE_FACTIONS.length, 32);
+  assert.equal(COUNTRY_LIST.length, 32);
 
   for (const cid of REQUIRED_COUNTRIES) {
-    assert.ok(PLAYABLE_FACTIONS.includes(cid));
+    assert.ok(PLAYABLE_FACTIONS.includes(cid), `Missing playable country ${cid}`);
     assert.equal(isPlayableFaction(cid), true);
     const def = getFactionDef(cid);
     assert.ok(def.flagStyle && def.flagStyle.bands.length > 0);
-    assert.ok(PROVINCE_MAP[def.capitalId]?.isCapital);
+    assert.ok(PROVINCE_MAP[def.capitalId]?.isCapital, `Missing capital for ${cid}: ${def.capitalId}`);
     assert.equal(PROVINCE_MAP[def.capitalId]?.initialOwner, cid);
   }
+
+  for (const sid of REQUIRED_SEA_ZONES) {
+    assert.ok(PROVINCE_MAP[sid]?.isSea, `Missing sea zone ${sid}`);
+  }
+  assert.equal(PROVINCE_MAP.sea_hormuz.countryLabel, 'Chokepoint');
+  assert.equal(PROVINCE_MAP.sea_malacca.countryLabel, 'Chokepoint');
+  assert.equal(
+    PROVINCE_DEFS.filter((p) => p.isSea).length,
+    13,
+    'Expected 13 strategic sea zones including chokepoints'
+  );
 
   for (const legacy of ['usa', 'crimson', 'eurasia', 'pacific']) {
     assert.ok(!PLAYABLE_FACTIONS.includes(legacy));
@@ -149,14 +195,14 @@ test('Stage 1: 10 India-POV Natural Earth countries, rivers/lakes/landforms, and
 
   for (const p of PROVINCE_DEFS) {
     for (const nId of p.neighbors) {
-      assert.ok(PROVINCE_MAP[nId]?.neighbors.includes(p.id));
+      assert.ok(PROVINCE_MAP[nId]?.neighbors.includes(p.id), `Asymmetric land link ${p.id} <-> ${nId}`);
     }
     for (const sId of p.seaNeighbors ?? []) {
-      assert.ok((PROVINCE_MAP[sId]?.seaNeighbors ?? []).includes(p.id));
+      assert.ok((PROVINCE_MAP[sId]?.seaNeighbors ?? []).includes(p.id), `Asymmetric sea link ${p.id} <-> ${sId}`);
     }
   }
 
-  assert.ok(VP_TARGET >= TOTAL_LAND_VP * 0.4 && VP_TARGET <= TOTAL_LAND_VP * 0.7);
+  assert.ok(VP_TARGET >= TOTAL_LAND_VP * 0.35 && VP_TARGET <= TOTAL_LAND_VP * 0.7);
 });
 
 test('Stage 2: 7-resource economy, market buy/sell pricing, and hourly income ticks', () => {
@@ -1026,4 +1072,55 @@ test('Opening 1-minute Team-Up Truce blocks all war, fighting, missiles, and cap
   assert.equal(getTeamUpRemainingSec(state), 0);
   assert.ok(state.events.some((e) => e.text.includes('Team-Up Truce ended')));
   assert.equal(setDiplomacy(state, 'india', 'pakistan', 'war').ok, true);
+});
+
+test('Island troop movement requires an Airport / Airfield (airbase) for airlift across water', () => {
+  const state = createInitialGameState('sri_lanka', 'IslandCmdr');
+  state.phase = 'playing';
+  state.peaceTimerSec = 0;
+
+  // Island detection matches real map landmasses
+  for (const island of [
+    'lka_colombo',
+    'mdv_male',
+    'ind_andaman',
+    'twn_taipei',
+    'jpn_tokyo',
+    'jpn_fukuoka',
+    'phl_manila',
+    'phl_davao',
+    'idn_medan',
+    'idn_kalimantan',
+    'brn_bsb',
+  ]) {
+    assert.equal(isIslandProvince(island), true, `Expected ${island} to be detected as an island`);
+  }
+  assert.equal(isIslandProvince('ind_delhi'), false);
+  assert.equal(isIslandProvince('chn_beijing'), false);
+  assert.equal(isIslandProvince('tha_bangkok'), false);
+
+  // Island capital with airbase Lv.1 can airlift to another airfield capital (e.g., Malé or New Delhi)
+  const lkaInf = state.units.find((u) => u.owner === 'sri_lanka' && u.type === 'infantry')!;
+  const routeToMale = findRoute('lka_colombo', 'mdv_male', 'land', state);
+  assert.ok(routeToMale && routeToMale.length === 1 && routeToMale[0] === 'mdv_male');
+  assert.equal(isAirliftEdge('lka_colombo', 'mdv_male'), true);
+
+  // Removing Colombo's airfield blocks leaving the island with a clear Airport/Airfield message
+  state.provinces.lka_colombo.buildings.airbase = 0;
+  assert.equal(findRoute('lka_colombo', 'mdv_male', 'land', state), null);
+  const blocked = issueMoveOrder(state, lkaInf.id, 'mdv_male', 'sri_lanka');
+  assert.equal(blocked.ok, false);
+  assert.ok(blocked.message.toLowerCase().includes('airfield'));
+
+  // Non-capital island (Port Blair / ind_andaman) starts without an airfield -> blocked until built
+  const baseInf = { ...lkaInf, id: 'andaman_inf', owner: 'india' as const, provinceId: 'ind_andaman', toProvinceId: null, path: [] };
+  state.units.push(baseInf);
+  assert.equal(issueMoveOrder(state, baseInf.id, 'tha_bangkok', 'india').ok, false);
+
+  // Building an Airfield (airbase Lv.1) on Port Blair immediately unlocks airlift off the island
+  state.provinces.ind_andaman.buildings.airbase = 1;
+  const airliftOrder = issueMoveOrder(state, baseInf.id, 'tha_bangkok', 'india');
+  assert.equal(airliftOrder.ok, true);
+  assert.ok(airliftOrder.message.toLowerCase().includes('airlift'));
+  assert.equal(baseInf.toProvinceId, 'tha_bangkok');
 });

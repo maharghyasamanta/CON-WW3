@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { LocateFixed, Minus, Plus } from 'lucide-react';
 import { computeVisibleProvinces } from '../game/ai';
 import {
+  ALL_COUNTRY_OUTLINES,
+  CONTEXT_ONLY_OUTLINES,
   GEO_DATA,
   MAP_BOUNDS,
   NEUTRAL_FACTION_ID,
@@ -17,6 +19,7 @@ import {
   findRoute,
   formatDuration,
   getRangedTargetProvinces,
+  isAirliftEdge,
   isHostile,
 } from '../game/rules';
 import { FactionId, GameState, MapArtStyle, UnitEntity } from '../game/types';
@@ -146,7 +149,7 @@ function getGeoPathCache(): GeoPathCache {
     }
   }
 
-  const countries = GEO_DATA.countries.map((c) => {
+  const countries = ALL_COUNTRY_OUTLINES.map((c) => {
     const p = new Path2D();
     for (const ring of c.rings) traceRing(p, ring);
     return { id: c.id, path: p };
@@ -979,7 +982,7 @@ export function TheaterCanvas({
         octx.fillStyle = '#2c3931';
         octx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
         octx.lineWidth = 0.9;
-        for (const ctxCountry of GEO_DATA.context) {
+        for (const ctxCountry of CONTEXT_ONLY_OUTLINES) {
           octx.beginPath();
           for (const ring of ctxCountry.rings) {
             traceRing(octx, ring);
@@ -1002,7 +1005,7 @@ export function TheaterCanvas({
       octx.fillStyle = '#e8eaed';
       octx.strokeStyle = '#d2d6dc';
       octx.lineWidth = 0.85;
-      for (const ctxCountry of GEO_DATA.context) {
+      for (const ctxCountry of CONTEXT_ONLY_OUTLINES) {
         octx.beginPath();
         for (const ring of ctxCountry.rings) {
           traceRing(octx, ring);
@@ -1375,7 +1378,7 @@ export function TheaterCanvas({
             ? selectedUnit.path[selectedUnit.path.length - 1]
             : (selectedUnit.toProvinceId ?? selectedUnit.provinceId)
           : (selectedUnit.toProvinceId ?? selectedUnit.provinceId);
-        const route = findRoute(anchorId, hoverId, domain);
+        const route = findRoute(anchorId, hoverId, domain, st);
         if (route && route.length > 0) {
           const targetOwner = st.provinces[hoverId]?.owner;
           const hostileMove =
@@ -1387,6 +1390,7 @@ export function TheaterCanvas({
               ? project(anchorDef.lat, anchorDef.lng)
               : project(selectedUnit.lat, selectedUnit.lng);
 
+          let hasAirlift = false;
           ctx.save();
           ctx.strokeStyle = hostileMove
             ? '#ef4444'
@@ -1400,17 +1404,49 @@ export function TheaterCanvas({
           ctx.lineWidth = 2.8;
           ctx.setLineDash([7, 5]);
           ctx.lineDashOffset = -(t * 28);
-          ctx.beginPath();
-          ctx.moveTo(start.x, start.y);
+          let prevId = anchorId;
+          let prevPt = start;
           let lastPt = start;
           for (const rid of route) {
             const rp = PROVINCE_MAP[rid];
             if (!rp) continue;
             const pt = project(rp.lat, rp.lng);
-            ctx.lineTo(pt.x, pt.y);
+            const airliftLeg = domain === 'land' && isAirliftEdge(prevId, rid);
+            if (airliftLeg) {
+              hasAirlift = true;
+              const mx = (prevPt.x + pt.x) / 2;
+              const my = (prevPt.y + pt.y) / 2 - Math.min(48, Math.max(18, Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y) * 0.2));
+              ctx.save();
+              ctx.strokeStyle = hostileMove ? '#f97316' : '#0ea5e9';
+              ctx.lineWidth = 2.6;
+              ctx.setLineDash([5, 4]);
+              ctx.beginPath();
+              ctx.moveTo(prevPt.x, prevPt.y);
+              ctx.quadraticCurveTo(mx, my, pt.x, pt.y);
+              ctx.stroke();
+              ctx.setLineDash([]);
+              const badgeX = 0.25 * prevPt.x + 0.5 * mx + 0.25 * pt.x;
+              const badgeY = 0.25 * prevPt.y + 0.5 * my + 0.25 * pt.y;
+              ctx.fillStyle = hostileMove ? '#ea580c' : '#0284c7';
+              ctx.beginPath();
+              ctx.arc(badgeX, badgeY, 7.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#ffffff';
+              ctx.font = '700 8.5px "Inter", sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText('✈', badgeX, badgeY + 0.5);
+              ctx.restore();
+            } else {
+              ctx.beginPath();
+              ctx.moveTo(prevPt.x, prevPt.y);
+              ctx.lineTo(pt.x, pt.y);
+              ctx.stroke();
+            }
+            prevId = rid;
+            prevPt = pt;
             lastPt = pt;
           }
-          ctx.stroke();
           ctx.setLineDash([]);
 
           // Preview patrol circle around hovered province for air units
@@ -1425,7 +1461,7 @@ export function TheaterCanvas({
           }
 
           // Destination target dot
-          ctx.fillStyle = hostileMove ? '#ef4444' : activeMode === 'waypoint' ? '#06b6d4' : '#38bdf8';
+          ctx.fillStyle = hostileMove ? '#ef4444' : activeMode === 'waypoint' ? '#06b6d4' : hasAirlift ? '#0ea5e9' : '#38bdf8';
           ctx.beginPath();
           ctx.arc(lastPt.x, lastPt.y, 4.5, 0, Math.PI * 2);
           ctx.fill();
@@ -1444,7 +1480,11 @@ export function TheaterCanvas({
                 moveProgress: 0,
               };
           const etaSec = estimateRouteEtaSec(simulatedUnit, st.nations[selectedUnit.owner]);
-          const prefix = activeMode === 'waypoint' ? 'WP Est. ' : 'Est. Arrival: ';
+          const prefix = hasAirlift
+            ? '✈ AIRLIFT · '
+            : activeMode === 'waypoint'
+              ? 'WP Est. '
+              : 'Est. Arrival: ';
           drawEtaBubble(
             ctx,
             (start.x + lastPt.x) / 2,
@@ -1479,19 +1519,42 @@ export function TheaterCanvas({
               : 'rgba(148, 163, 184, 0.55)';
         const isSelLine =
           u.id === st.selectedUnitId || selectedIdsRef.current.includes(u.id);
+        const uDomain = UNIT_DEFS[u.type].domain;
         ctx.lineWidth = isSelLine ? 2.8 : friendly ? 2.2 : 1.5;
         ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.moveTo(pFrom.x, pFrom.y);
+        let prevLegId = u.fromProvinceId ?? u.provinceId;
+        let prevLegPt = pFrom;
+        let hasAirliftActive = false;
         const pts: Array<{ x: number; y: number }> = [];
         for (const lid of legs) {
           const ld = PROVINCE_MAP[lid];
           if (!ld) continue;
           const pt = project(ld.lat, ld.lng);
-          ctx.lineTo(pt.x, pt.y);
+          const airliftLeg = uDomain === 'land' && isAirliftEdge(prevLegId, lid);
+          if (airliftLeg) {
+            hasAirliftActive = true;
+            const mx = (prevLegPt.x + pt.x) / 2;
+            const my = (prevLegPt.y + pt.y) / 2 - Math.min(44, Math.max(16, Math.hypot(pt.x - prevLegPt.x, pt.y - prevLegPt.y) * 0.18));
+            ctx.save();
+            ctx.strokeStyle = hostileAttack ? 'rgba(249, 115, 22, 0.92)' : 'rgba(14, 165, 233, 0.92)';
+            ctx.lineWidth = isSelLine ? 2.6 : 2.0;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.moveTo(prevLegPt.x, prevLegPt.y);
+            ctx.quadraticCurveTo(mx, my, pt.x, pt.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          } else {
+            ctx.beginPath();
+            ctx.moveTo(prevLegPt.x, prevLegPt.y);
+            ctx.lineTo(pt.x, pt.y);
+            ctx.stroke();
+          }
+          prevLegId = lid;
+          prevLegPt = pt;
           pts.push(pt);
         }
-        ctx.stroke();
         ctx.setLineDash([]);
 
         // Draw numbered waypoint nodes for selected or multi-hop friendly units
@@ -1521,7 +1584,7 @@ export function TheaterCanvas({
             ctx,
             (pFrom.x + pts[0].x) / 2,
             (pFrom.y + pts[0].y) / 2 - 10,
-            formatDuration(remSec),
+            hasAirliftActive ? `✈ ${formatDuration(remSec)}` : formatDuration(remSec),
             hostileAttack,
             tactical
           );
@@ -1538,22 +1601,58 @@ export function TheaterCanvas({
         const isHovered = hoverProvinceRef.current === def.id;
 
         if (def.isSea) {
+          const isChokepoint = def.countryLabel === 'Chokepoint';
           ctx.save();
-          ctx.strokeStyle = tactical
-            ? isSelected || isHovered
-              ? '#38bdf8'
-              : 'rgba(186, 230, 253, 0.4)'
-            : isSelected || isHovered
-              ? '#1a73e8'
-              : 'rgba(59, 130, 246, 0.42)';
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, isSelected ? 14 : 9, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.fillStyle = tactical ? 'rgba(186, 230, 253, 0.8)' : '#336785';
-          ctx.font = '600 9.5px "Inter", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(def.name.toUpperCase(), pt.x, pt.y + 20);
+          if (isChokepoint) {
+            const r = isSelected ? 12 : isHovered ? 10 : 8.5;
+            ctx.translate(pt.x, pt.y);
+            ctx.fillStyle = tactical
+              ? isSelected || isHovered
+                ? 'rgba(251, 191, 36, 0.32)'
+                : 'rgba(245, 158, 11, 0.18)'
+              : isSelected || isHovered
+                ? 'rgba(217, 119, 6, 0.28)'
+                : 'rgba(217, 119, 6, 0.14)';
+            ctx.strokeStyle = tactical
+              ? isSelected || isHovered
+                ? '#fbbf24'
+                : 'rgba(251, 191, 36, 0.85)'
+              : isSelected || isHovered
+                ? '#b45309'
+                : 'rgba(180, 83, 9, 0.72)';
+            ctx.lineWidth = isSelected ? 2 : 1.4;
+            ctx.beginPath();
+            ctx.moveTo(0, -r);
+            ctx.lineTo(r, 0);
+            ctx.lineTo(0, r);
+            ctx.lineTo(-r, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = tactical ? '#fde68a' : '#92400e';
+            ctx.font = '700 8.5px "Inter", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(def.name.toUpperCase(), 0, r + 10);
+            ctx.font = '600 7px "Inter", sans-serif';
+            ctx.fillStyle = tactical ? 'rgba(253, 230, 138, 0.72)' : 'rgba(146, 64, 14, 0.72)';
+            ctx.fillText('CHOKEPOINT', 0, r + 18);
+          } else {
+            ctx.strokeStyle = tactical
+              ? isSelected || isHovered
+                ? '#38bdf8'
+                : 'rgba(186, 230, 253, 0.4)'
+              : isSelected || isHovered
+                ? '#1a73e8'
+                : 'rgba(59, 130, 246, 0.42)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, isSelected ? 14 : 9, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = tactical ? 'rgba(186, 230, 253, 0.8)' : '#336785';
+            ctx.font = '600 9.5px "Inter", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(def.name.toUpperCase(), pt.x, pt.y + 20);
+          }
           ctx.restore();
           continue;
         }

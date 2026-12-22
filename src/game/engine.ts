@@ -42,6 +42,7 @@ import {
   evaluateGameOutcome,
   findBestCombatTarget,
   findRoute,
+  getAirliftFailureReason,
   getAntiAirInterceptChance,
   getBuildingCost,
   getDoctrineUnitStats,
@@ -56,6 +57,7 @@ import {
   getTeamUpRemainingSec,
   getTechModifiers,
   getVictoryPoints,
+  isAirliftEdge,
   isHostile,
   isTeamUpActive,
 } from './rules';
@@ -261,7 +263,7 @@ export function dispatchImmediateCoalitionRelief(
       let bestHops = Infinity;
       for (const tp of candidates) {
         if (tp.id === u.provinceId) continue;
-        const route = findRoute(u.provinceId, tp.id, domain);
+        const route = findRoute(u.provinceId, tp.id, domain, state);
         if (route && route.length > 0 && route.length < bestHops && route.length <= maxHops) {
           bestHops = route.length;
           bestTargetId = tp.id;
@@ -622,7 +624,7 @@ export function createInitialGameState(
   pushEvent(
     state,
     gameMode === 'spectator'
-      ? `Team-Up Truce active (1:00): 10 AI commanders mobilizing & forming coalitions — no war or combat yet.`
+      ? `Team-Up Truce active (1:00): ${PLAYABLE_FACTIONS.length} AI commanders mobilizing & forming coalitions — no war or combat yet.`
       : `Team-Up Truce active (1:00): no war or fighting! Build forces and form pacts or coalitions before the truce ends.`,
     'diplomacy',
     state.selectedProvinceId ?? undefined
@@ -799,11 +801,18 @@ export function issueMoveOrder(
   }
   const domain = UNIT_DEFS[unit.type].domain;
   const startId = unit.toProvinceId ?? unit.provinceId;
-  const route = findRoute(startId, targetProvinceId, domain);
+  const route = findRoute(startId, targetProvinceId, domain, state);
   if (!route) {
+    if (domain === 'land') {
+      const airliftMsg = getAirliftFailureReason(startId, targetProvinceId, state);
+      if (airliftMsg) return { ok: false, message: airliftMsg };
+    }
     return { ok: false, message: `No ${domain} route to destination` };
   }
   if (route.length === 0) return { ok: true, message: 'Already at destination' };
+  const usesAirlift =
+    domain === 'land' &&
+    route.some((rid, i) => isAirliftEdge(i === 0 ? startId : route[i - 1], rid));
   if (unit.toProvinceId) {
     unit.path = route;
   } else {
@@ -814,7 +823,9 @@ export function issueMoveOrder(
   }
   return {
     ok: true,
-    message: `${unit.name} ordered to ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}`,
+    message: usesAirlift
+      ? `${unit.name} airlifting via Airport/Airfield to ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}`
+      : `${unit.name} ordered to ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}`,
   };
 }
 
@@ -850,8 +861,12 @@ export function appendWaypointOrder(
   if (anchorId === targetProvinceId) {
     return { ok: true, message: 'Waypoint already queued' };
   }
-  const route = findRoute(anchorId, targetProvinceId, domain);
+  const route = findRoute(anchorId, targetProvinceId, domain, state);
   if (!route || route.length === 0) {
+    if (domain === 'land') {
+      const airliftMsg = getAirliftFailureReason(anchorId, targetProvinceId, state);
+      if (airliftMsg) return { ok: false, message: airliftMsg };
+    }
     return { ok: false, message: `No ${domain} route from last waypoint` };
   }
   if (unit.toProvinceId) {

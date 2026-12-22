@@ -160,6 +160,32 @@ export interface SouthAsiaGeoData {
 export const GEO_DATA = southAsiaGeoRaw as unknown as SouthAsiaGeoData;
 export const MAP_BOUNDS: GeoBounds = GEO_DATA.bounds;
 
+const ISO3_TO_FACTION_ID: Record<string, string> = Object.fromEntries(
+  COUNTRY_LIST.filter((c) => c.iso3).map((c) => [c.iso3 as string, c.id])
+);
+
+const BASE_COUNTRY_IDS = new Set(GEO_DATA.countries.map((c) => c.id));
+const CONTEXT_RINGS_BY_FACTION: Record<string, Array<Array<[number, number]>>> = {};
+for (const ctx of GEO_DATA.context) {
+  const fid = ISO3_TO_FACTION_ID[ctx.iso3];
+  if (fid && !BASE_COUNTRY_IDS.has(fid)) {
+    CONTEXT_RINGS_BY_FACTION[fid] = ctx.rings;
+  }
+}
+
+export const ALL_COUNTRY_OUTLINES: GeoCountryOutline[] = [
+  ...GEO_DATA.countries,
+  ...Object.entries(CONTEXT_RINGS_BY_FACTION).map(([id, rings]) => {
+    const iso3 = COUNTRY_LIST.find((c) => c.id === id)?.iso3 ?? id.toUpperCase();
+    return { id, iso3, rings };
+  }),
+];
+
+export const CONTEXT_ONLY_OUTLINES: GeoContextOutline[] = GEO_DATA.context.filter((ctx) => {
+  const fid = ISO3_TO_FACTION_ID[ctx.iso3];
+  return !fid || (!BASE_COUNTRY_IDS.has(fid) && !CONTEXT_RINGS_BY_FACTION[fid]);
+});
+
 export const BUILDING_LIST: BuildingType[] = [
   'industry',
   'local_industry',
@@ -179,6 +205,156 @@ function geoPoly(id: string): Pick<ProvinceDef, 'polygon' | 'polygons'> {
     polygon: rings[0] ?? [],
     polygons: rings,
   };
+}
+
+// Pure-TS Sutherland-Hodgman half-plane clipper for exact Voronoi sub-polygons inside Natural Earth rings
+function clipRingToHalfPlane(
+  ring: Array<[number, number]>,
+  midLat: number,
+  midLng: number,
+  nx: number,
+  ny: number
+): Array<[number, number]> {
+  if (ring.length < 3) return [];
+  const inside = (p: [number, number]) => (p[1] - midLng) * nx + (p[0] - midLat) * ny <= 0;
+  const intersect = (a: [number, number], b: [number, number]): [number, number] => {
+    const da = (a[1] - midLng) * nx + (a[0] - midLat) * ny;
+    const db = (b[1] - midLng) * nx + (b[0] - midLat) * ny;
+    const t = Math.abs(db - da) < 1e-12 ? 0.5 : da / (da - db);
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  };
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < ring.length; i++) {
+    const cur = ring[i];
+    const nxt = ring[(i + 1) % ring.length];
+    const curIn = inside(cur);
+    const nxtIn = inside(nxt);
+    if (curIn && nxtIn) {
+      out.push(nxt);
+    } else if (curIn && !nxtIn) {
+      out.push(intersect(cur, nxt));
+    } else if (!curIn && nxtIn) {
+      out.push(intersect(cur, nxt));
+      out.push(nxt);
+    }
+  }
+  return out.length >= 3 ? out : [];
+}
+
+function ringBBoxCenter(ring: Array<[number, number]>): [number, number] {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const [lat, lng] of ring) {
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+  }
+  return [(minLat + maxLat) / 2, (minLng + maxLng) / 2];
+}
+
+function pointInRing(lat: number, lng: number, ring: Array<[number, number]>): boolean {
+  let hit = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const yi = ring[i][0];
+    const xi = ring[i][1];
+    const yj = ring[j][0];
+    const xj = ring[j][1];
+    const cross =
+      (yi > lat) !== (yj > lat) &&
+      lng < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
+    if (cross) hit = !hit;
+  }
+  return hit;
+}
+
+function attachPromotedCountryPolygons(defs: ProvinceDef[]): void {
+  const byOwner = new Map<string, ProvinceDef[]>();
+  for (const d of defs) {
+    if (d.isSea || !CONTEXT_RINGS_BY_FACTION[d.initialOwner]) continue;
+    const arr = byOwner.get(d.initialOwner) ?? [];
+    arr.push(d);
+    byOwner.set(d.initialOwner, arr);
+  }
+
+  for (const [owner, provs] of byOwner.entries()) {
+    const rings = CONTEXT_RINGS_BY_FACTION[owner];
+    if (!rings || rings.length === 0) continue;
+    if (provs.length === 1) {
+      provs[0].polygons = rings;
+      provs[0].polygon = rings[0] ?? [];
+      continue;
+    }
+
+    const assigned = new Map<string, Array<Array<[number, number]>>>();
+    for (const p of provs) assigned.set(p.id, []);
+
+    for (const ring of rings) {
+      const members = provs.filter((p) => pointInRing(p.lat, p.lng, ring));
+      if (members.length === 0) {
+        // Assign disjoint minor island ring to closest province center
+        const [clat, clng] = ringBBoxCenter(ring);
+        let best = provs[0];
+        let bestD = Infinity;
+        for (const p of provs) {
+          const d = (p.lat - clat) ** 2 + (p.lng - clng) ** 2;
+          if (d < bestD) {
+            bestD = d;
+            best = p;
+          }
+        }
+        assigned.get(best.id)!.push(ring);
+      } else if (members.length === 1) {
+        assigned.get(members[0].id)!.push(ring);
+      } else {
+        // Voronoi-clip the shared ring between all member provinces in that ring
+        for (const site of members) {
+          let cell: Array<[number, number]> = ring;
+          for (const other of members) {
+            if (other.id === site.id) continue;
+            const midLat = (site.lat + other.lat) / 2;
+            const midLng = (site.lng + other.lng) / 2;
+            const nx = other.lng - site.lng;
+            const ny = other.lat - site.lat;
+            cell = clipRingToHalfPlane(cell, midLat, midLng, nx, ny);
+            if (cell.length < 3) break;
+          }
+          if (cell.length >= 3) {
+            assigned.get(site.id)!.push(cell);
+          }
+        }
+      }
+    }
+
+    for (const p of provs) {
+      const list = assigned.get(p.id) ?? [];
+      p.polygons = list.length > 0 ? list : rings;
+      p.polygon = p.polygons[0] ?? [];
+    }
+  }
+}
+
+function normalizeBidirectionalLinks(defs: ProvinceDef[]): void {
+  const byId = new Map<string, ProvinceDef>(defs.map((d) => [d.id, d]));
+  for (const d of defs) {
+    d.neighbors = Array.from(new Set(d.neighbors.filter((id) => id !== d.id && byId.has(id))));
+    if (d.seaNeighbors) {
+      d.seaNeighbors = Array.from(new Set(d.seaNeighbors.filter((id) => id !== d.id && byId.has(id))));
+    }
+  }
+  for (const d of defs) {
+    for (const nid of d.neighbors) {
+      const target = byId.get(nid)!;
+      if (!target.neighbors.includes(d.id)) target.neighbors.push(d.id);
+    }
+    for (const sid of d.seaNeighbors ?? []) {
+      const target = byId.get(sid)!;
+      if (!target.seaNeighbors) target.seaNeighbors = [];
+      if (!target.seaNeighbors.includes(d.id)) target.seaNeighbors.push(d.id);
+    }
+  }
 }
 
 interface RawProvinceInput {
@@ -250,6 +426,46 @@ const SPECIALTY_BY_ID: Record<string, TradeableResourceKey> = {
   btn_thimphu: 'rare',
   lka_colombo: 'electronics',
   mdv_male: 'fuel',
+  // Newly promoted 22 nations
+  rus_omsk: 'fuel',
+  rus_novosibirsk: 'components',
+  rus_irkutsk: 'rare',
+  rus_chita: 'supplies',
+  rus_vladivostok: 'electronics',
+  kaz_aktobe: 'fuel',
+  kaz_astana: 'rare',
+  kaz_almaty: 'supplies',
+  mng_khovd: 'rare',
+  mng_ulaanbaatar: 'components',
+  uzb_tashkent: 'supplies',
+  tkm_ashgabat: 'fuel',
+  kgz_bishkek: 'rare',
+  tjk_dushanbe: 'rare',
+  irn_mashhad: 'components',
+  irn_bandar: 'fuel',
+  omn_muscat: 'fuel',
+  are_fujairah: 'electronics',
+  prk_pyongyang: 'components',
+  kor_seoul: 'electronics',
+  jpn_fukuoka: 'components',
+  jpn_osaka: 'electronics',
+  jpn_tokyo: 'electronics',
+  twn_taipei: 'electronics',
+  lao_vientiane: 'supplies',
+  vnm_hanoi: 'supplies',
+  vnm_hcmc: 'electronics',
+  tha_chiangmai: 'supplies',
+  tha_bangkok: 'components',
+  khm_phnompenh: 'supplies',
+  mys_kl: 'electronics',
+  mys_sarawak: 'fuel',
+  brn_bsb: 'fuel',
+  phl_manila: 'components',
+  phl_davao: 'supplies',
+  idn_medan: 'fuel',
+  idn_kalimantan: 'rare',
+  idn_sulawesi: 'supplies',
+  idn_papua: 'rare',
 };
 
 const TERRAIN_BY_ID: Record<string, ProvinceTerrain> = {
@@ -1014,17 +1230,664 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     initialOwner: 'neutral',
     legacyIncome: {},
     neighbors: [],
-    seaNeighbors: ['sea_south_china', 'chn_east', 'chn_beijing', 'chn_northeast'],
+    seaNeighbors: ['sea_south_china', 'sea_yellow', 'sea_philippine', 'sea_japan', 'chn_east', 'chn_beijing', 'chn_northeast', 'twn_taipei', 'kor_seoul', 'jpn_fukuoka'],
+  }),
+
+  // === NEW 22 PROMOTED COUNTRIES (39 real Natural Earth land provinces) ===
+  // RUSSIA (5 provinces — Siberian corridor & Pacific Fleet)
+  buildProvince({
+    id: 'rus_omsk',
+    name: 'Omsk',
+    countryLabel: 'Western Siberia, Russia',
+    lat: 54.9,
+    lng: 73.4,
+    isSea: false,
+    vpValue: 8,
+    initialOwner: 'russia',
+    legacyIncome: { funds: 18, supplies: 12, fuel: 16, manpower: 10, rare: 8 },
+    neighbors: ['rus_novosibirsk', 'kaz_astana', 'kaz_aktobe'],
+  }),
+  buildProvince({
+    id: 'rus_novosibirsk',
+    name: 'Novosibirsk',
+    countryLabel: 'Central Siberia, Russia',
+    lat: 53.5,
+    lng: 87.5,
+    isSea: false,
+    isCapital: true,
+    vpValue: 16,
+    initialOwner: 'russia',
+    legacyIncome: { funds: 28, supplies: 16, fuel: 14, manpower: 16, rare: 12 },
+    neighbors: ['rus_omsk', 'rus_irkutsk', 'kaz_astana', 'kaz_almaty', 'chn_xinjiang', 'mng_khovd'],
+  }),
+  buildProvince({
+    id: 'rus_irkutsk',
+    name: 'Irkutsk',
+    countryLabel: 'Baikal, Russia',
+    lat: 52.3,
+    lng: 104.3,
+    isSea: false,
+    vpValue: 9,
+    initialOwner: 'russia',
+    legacyIncome: { funds: 18, supplies: 12, fuel: 12, manpower: 10, rare: 14 },
+    neighbors: ['rus_novosibirsk', 'rus_chita', 'mng_khovd', 'mng_ulaanbaatar'],
+  }),
+  buildProvince({
+    id: 'rus_chita',
+    name: 'Chita',
+    countryLabel: 'Transbaikal, Russia',
+    lat: 51.8,
+    lng: 116.5,
+    isSea: false,
+    vpValue: 8,
+    initialOwner: 'russia',
+    legacyIncome: { funds: 16, supplies: 12, fuel: 10, manpower: 10, rare: 12 },
+    neighbors: ['rus_irkutsk', 'rus_vladivostok', 'mng_ulaanbaatar', 'chn_northeast'],
+  }),
+  buildProvince({
+    id: 'rus_vladivostok',
+    name: 'Vladivostok',
+    countryLabel: 'Far East, Russia',
+    lat: 46.0,
+    lng: 134.5,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 11,
+    initialOwner: 'russia',
+    legacyIncome: { funds: 22, supplies: 14, fuel: 12, manpower: 12, rare: 8 },
+    neighbors: ['rus_chita', 'chn_northeast', 'prk_pyongyang'],
+    seaNeighbors: ['sea_japan'],
+  }),
+
+  // KAZAKHSTAN (3 provinces)
+  buildProvince({
+    id: 'kaz_aktobe',
+    name: 'Aktobe',
+    countryLabel: 'Western Kazakhstan',
+    lat: 48.8,
+    lng: 60.5,
+    isSea: false,
+    vpValue: 7,
+    initialOwner: 'kazakhstan',
+    legacyIncome: { funds: 14, supplies: 10, fuel: 16, manpower: 8, rare: 10 },
+    neighbors: ['kaz_astana', 'rus_omsk', 'uzb_tashkent', 'tkm_ashgabat'],
+  }),
+  buildProvince({
+    id: 'kaz_astana',
+    name: 'Astana',
+    countryLabel: 'Northern Kazakhstan',
+    lat: 51.2,
+    lng: 71.4,
+    isSea: false,
+    isCapital: true,
+    vpValue: 14,
+    initialOwner: 'kazakhstan',
+    legacyIncome: { funds: 24, supplies: 14, fuel: 14, manpower: 12, rare: 12 },
+    neighbors: ['kaz_aktobe', 'kaz_almaty', 'rus_omsk', 'rus_novosibirsk', 'uzb_tashkent'],
+  }),
+  buildProvince({
+    id: 'kaz_almaty',
+    name: 'Almaty',
+    countryLabel: 'Eastern Kazakhstan',
+    lat: 44.2,
+    lng: 77.8,
+    isSea: false,
+    vpValue: 9,
+    initialOwner: 'kazakhstan',
+    legacyIncome: { funds: 18, supplies: 14, fuel: 10, manpower: 12, rare: 10 },
+    neighbors: ['kaz_astana', 'rus_novosibirsk', 'chn_xinjiang', 'kgz_bishkek', 'uzb_tashkent'],
+  }),
+
+  // MONGOLIA (2 provinces)
+  buildProvince({
+    id: 'mng_khovd',
+    name: 'Khovd',
+    countryLabel: 'Western Mongolia',
+    lat: 47.2,
+    lng: 93.5,
+    isSea: false,
+    vpValue: 6,
+    initialOwner: 'mongolia',
+    legacyIncome: { funds: 12, supplies: 10, fuel: 8, manpower: 8, rare: 12 },
+    neighbors: ['mng_ulaanbaatar', 'rus_novosibirsk', 'rus_irkutsk', 'chn_xinjiang', 'chn_qinghai'],
+  }),
+  buildProvince({
+    id: 'mng_ulaanbaatar',
+    name: 'Ulaanbaatar',
+    countryLabel: 'Central Mongolia',
+    lat: 47.9,
+    lng: 106.9,
+    isSea: false,
+    isCapital: true,
+    vpValue: 13,
+    initialOwner: 'mongolia',
+    legacyIncome: { funds: 20, supplies: 12, fuel: 10, manpower: 10, rare: 12 },
+    neighbors: ['mng_khovd', 'rus_irkutsk', 'rus_chita', 'chn_beijing', 'chn_northeast'],
+  }),
+
+  // CENTRAL ASIA (UZB, TKM, KGZ, TJK)
+  buildProvince({
+    id: 'uzb_tashkent',
+    name: 'Tashkent',
+    countryLabel: 'Uzbekistan',
+    lat: 41.2,
+    lng: 65.5,
+    isSea: false,
+    isCapital: true,
+    vpValue: 13,
+    initialOwner: 'uzbekistan',
+    legacyIncome: { funds: 20, supplies: 14, fuel: 12, manpower: 14, rare: 10 },
+    neighbors: ['kaz_aktobe', 'kaz_astana', 'kaz_almaty', 'tkm_ashgabat', 'kgz_bishkek', 'tjk_dushanbe', 'afg_kabul'],
+  }),
+  buildProvince({
+    id: 'tkm_ashgabat',
+    name: 'Ashgabat',
+    countryLabel: 'Turkmenistan',
+    lat: 38.9,
+    lng: 60.2,
+    isSea: false,
+    isCapital: true,
+    vpValue: 12,
+    initialOwner: 'turkmenistan',
+    legacyIncome: { funds: 18, supplies: 12, fuel: 18, manpower: 10, rare: 8 },
+    neighbors: ['kaz_aktobe', 'uzb_tashkent', 'afg_herat', 'irn_mashhad'],
+  }),
+  buildProvince({
+    id: 'kgz_bishkek',
+    name: 'Bishkek',
+    countryLabel: 'Kyrgyzstan',
+    lat: 41.5,
+    lng: 74.5,
+    isSea: false,
+    isCapital: true,
+    vpValue: 10,
+    initialOwner: 'kyrgyzstan',
+    legacyIncome: { funds: 16, supplies: 10, fuel: 8, manpower: 10, rare: 12 },
+    neighbors: ['kaz_almaty', 'uzb_tashkent', 'tjk_dushanbe', 'chn_xinjiang'],
+  }),
+  buildProvince({
+    id: 'tjk_dushanbe',
+    name: 'Dushanbe',
+    countryLabel: 'Tajikistan',
+    lat: 38.8,
+    lng: 70.5,
+    isSea: false,
+    isCapital: true,
+    vpValue: 10,
+    initialOwner: 'tajikistan',
+    legacyIncome: { funds: 16, supplies: 10, fuel: 8, manpower: 10, rare: 12 },
+    neighbors: ['uzb_tashkent', 'kgz_bishkek', 'chn_xinjiang', 'afg_kabul'],
+  }),
+
+  // PERSIAN GULF (IRN, OMN, ARE)
+  buildProvince({
+    id: 'irn_mashhad',
+    name: 'Mashhad',
+    countryLabel: 'Khorasan, Iran',
+    lat: 34.8,
+    lng: 59.4,
+    isSea: false,
+    isCapital: true,
+    vpValue: 14,
+    initialOwner: 'iran',
+    legacyIncome: { funds: 24, supplies: 14, fuel: 14, manpower: 14, rare: 10 },
+    neighbors: ['irn_bandar', 'tkm_ashgabat', 'afg_herat', 'afg_kandahar'],
+  }),
+  buildProvince({
+    id: 'irn_bandar',
+    name: 'Bandar Abbas',
+    countryLabel: 'Hormozgan, Iran',
+    lat: 27.4,
+    lng: 59.2,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 9,
+    initialOwner: 'iran',
+    legacyIncome: { funds: 20, supplies: 12, fuel: 18, manpower: 10, rare: 8 },
+    neighbors: ['irn_mashhad', 'afg_kandahar', 'pak_balochistan'],
+    seaNeighbors: ['sea_hormuz'],
+  }),
+  buildProvince({
+    id: 'omn_muscat',
+    name: 'Muscat',
+    countryLabel: 'Oman',
+    lat: 22.4,
+    lng: 58.2,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 13,
+    initialOwner: 'oman',
+    legacyIncome: { funds: 24, supplies: 12, fuel: 18, manpower: 10, rare: 8 },
+    neighbors: ['are_fujairah'],
+    seaNeighbors: ['sea_hormuz', 'sea_arabian'],
+  }),
+  buildProvince({
+    id: 'are_fujairah',
+    name: 'Fujairah',
+    countryLabel: 'UAE (Gulf of Oman)',
+    lat: 25.3,
+    lng: 56.2,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 11,
+    initialOwner: 'uae',
+    legacyIncome: { funds: 26, supplies: 10, fuel: 18, manpower: 8, rare: 8 },
+    neighbors: ['omn_muscat'],
+    seaNeighbors: ['sea_hormuz'],
+  }),
+
+  // EAST ASIA (PRK, KOR, JPN, TWN)
+  buildProvince({
+    id: 'prk_pyongyang',
+    name: 'Pyongyang',
+    countryLabel: 'North Korea',
+    lat: 39.8,
+    lng: 126.7,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 13,
+    initialOwner: 'north_korea',
+    legacyIncome: { funds: 20, supplies: 14, fuel: 10, manpower: 16, rare: 12 },
+    neighbors: ['chn_northeast', 'rus_vladivostok', 'kor_seoul'],
+    seaNeighbors: ['sea_yellow', 'sea_japan'],
+  }),
+  buildProvince({
+    id: 'kor_seoul',
+    name: 'Seoul',
+    countryLabel: 'South Korea',
+    lat: 36.5,
+    lng: 127.8,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 15,
+    initialOwner: 'south_korea',
+    legacyIncome: { funds: 30, supplies: 16, fuel: 10, manpower: 16, rare: 10 },
+    neighbors: ['prk_pyongyang'],
+    seaNeighbors: ['sea_yellow', 'sea_japan', 'sea_east_china'],
+  }),
+  buildProvince({
+    id: 'jpn_fukuoka',
+    name: 'Fukuoka',
+    countryLabel: 'Kyushu, Japan',
+    lat: 32.8,
+    lng: 130.8,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 9,
+    initialOwner: 'japan',
+    legacyIncome: { funds: 22, supplies: 14, fuel: 10, manpower: 12, rare: 8 },
+    neighbors: ['jpn_osaka'],
+    seaNeighbors: ['sea_east_china', 'sea_japan', 'sea_philippine'],
+  }),
+  buildProvince({
+    id: 'jpn_osaka',
+    name: 'Osaka',
+    countryLabel: 'Kansai, Japan',
+    lat: 34.8,
+    lng: 134.5,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 11,
+    initialOwner: 'japan',
+    legacyIncome: { funds: 26, supplies: 14, fuel: 10, manpower: 14, rare: 8 },
+    neighbors: ['jpn_fukuoka', 'jpn_tokyo'],
+    seaNeighbors: ['sea_japan', 'sea_philippine'],
+  }),
+  buildProvince({
+    id: 'jpn_tokyo',
+    name: 'Tokyo',
+    countryLabel: 'Kanto, Japan',
+    lat: 36.0,
+    lng: 137.4,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 16,
+    initialOwner: 'japan',
+    legacyIncome: { funds: 34, supplies: 16, fuel: 12, manpower: 18, rare: 10 },
+    neighbors: ['jpn_osaka'],
+    seaNeighbors: ['sea_japan', 'sea_philippine'],
+  }),
+  buildProvince({
+    id: 'twn_taipei',
+    name: 'Taipei',
+    countryLabel: 'Taiwan',
+    lat: 23.8,
+    lng: 121.0,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 13,
+    initialOwner: 'taiwan',
+    legacyIncome: { funds: 28, supplies: 12, fuel: 8, manpower: 12, rare: 10 },
+    neighbors: [],
+    seaNeighbors: ['sea_east_china', 'sea_south_china', 'sea_philippine'],
+  }),
+
+  // SOUTHEAST ASIA (LAO, VNM, THA, KHM, MYS, BRN, PHL, IDN)
+  buildProvince({
+    id: 'lao_vientiane',
+    name: 'Vientiane',
+    countryLabel: 'Laos',
+    lat: 19.0,
+    lng: 102.8,
+    isSea: false,
+    isCapital: true,
+    vpValue: 11,
+    initialOwner: 'laos',
+    legacyIncome: { funds: 16, supplies: 14, fuel: 8, manpower: 12, rare: 10 },
+    neighbors: ['chn_yunnan', 'mmr_kachin', 'tha_chiangmai', 'tha_bangkok', 'vnm_hanoi', 'vnm_hcmc', 'khm_phnompenh'],
+  }),
+  buildProvince({
+    id: 'vnm_hanoi',
+    name: 'Hanoi',
+    countryLabel: 'Northern Vietnam',
+    lat: 21.0,
+    lng: 105.6,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 14,
+    initialOwner: 'vietnam',
+    legacyIncome: { funds: 24, supplies: 16, fuel: 12, manpower: 16, rare: 8 },
+    neighbors: ['chn_yunnan', 'chn_south', 'lao_vientiane', 'vnm_hcmc'],
+    seaNeighbors: ['sea_south_china'],
+  }),
+  buildProvince({
+    id: 'vnm_hcmc',
+    name: 'Ho Chi Minh',
+    countryLabel: 'Southern Vietnam',
+    lat: 12.5,
+    lng: 107.8,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 10,
+    initialOwner: 'vietnam',
+    legacyIncome: { funds: 22, supplies: 14, fuel: 12, manpower: 14, rare: 6 },
+    neighbors: ['vnm_hanoi', 'lao_vientiane', 'khm_phnompenh'],
+    seaNeighbors: ['sea_south_china'],
+  }),
+  buildProvince({
+    id: 'tha_chiangmai',
+    name: 'Chiang Mai',
+    countryLabel: 'Northern Thailand',
+    lat: 17.5,
+    lng: 99.5,
+    isSea: false,
+    vpValue: 8,
+    initialOwner: 'thailand',
+    legacyIncome: { funds: 18, supplies: 14, fuel: 8, manpower: 12, rare: 8 },
+    neighbors: ['mmr_naypyidaw', 'mmr_yangon', 'lao_vientiane', 'tha_bangkok'],
+  }),
+  buildProvince({
+    id: 'tha_bangkok',
+    name: 'Bangkok',
+    countryLabel: 'Central Thailand',
+    lat: 14.2,
+    lng: 101.2,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 14,
+    initialOwner: 'thailand',
+    legacyIncome: { funds: 26, supplies: 16, fuel: 12, manpower: 16, rare: 8 },
+    neighbors: ['tha_chiangmai', 'mmr_yangon', 'lao_vientiane', 'khm_phnompenh', 'mys_kl'],
+    seaNeighbors: ['sea_andaman', 'sea_south_china'],
+  }),
+  buildProvince({
+    id: 'khm_phnompenh',
+    name: 'Phnom Penh',
+    countryLabel: 'Cambodia',
+    lat: 12.6,
+    lng: 105.0,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 11,
+    initialOwner: 'cambodia',
+    legacyIncome: { funds: 18, supplies: 14, fuel: 8, manpower: 12, rare: 8 },
+    neighbors: ['tha_bangkok', 'lao_vientiane', 'vnm_hcmc'],
+    seaNeighbors: ['sea_south_china'],
+  }),
+  buildProvince({
+    id: 'mys_kl',
+    name: 'Kuala Lumpur',
+    countryLabel: 'Peninsular Malaysia',
+    lat: 4.2,
+    lng: 102.0,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 13,
+    initialOwner: 'malaysia',
+    legacyIncome: { funds: 26, supplies: 14, fuel: 14, manpower: 14, rare: 8 },
+    neighbors: ['tha_bangkok'],
+    seaNeighbors: ['sea_andaman', 'sea_malacca', 'sea_south_china'],
+  }),
+  buildProvince({
+    id: 'mys_sarawak',
+    name: 'Kuching',
+    countryLabel: 'Borneo, Malaysia',
+    lat: 2.5,
+    lng: 113.5,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 8,
+    initialOwner: 'malaysia',
+    legacyIncome: { funds: 18, supplies: 12, fuel: 16, manpower: 10, rare: 10 },
+    neighbors: ['brn_bsb', 'idn_kalimantan'],
+    seaNeighbors: ['sea_south_china', 'sea_java', 'sea_banda'],
+  }),
+  buildProvince({
+    id: 'brn_bsb',
+    name: 'Bandar Seri Begawan',
+    countryLabel: 'Brunei',
+    lat: 4.6,
+    lng: 114.6,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 10,
+    initialOwner: 'brunei',
+    legacyIncome: { funds: 24, supplies: 10, fuel: 20, manpower: 6, rare: 6 },
+    neighbors: ['mys_sarawak'],
+    seaNeighbors: ['sea_south_china', 'sea_banda'],
+  }),
+  buildProvince({
+    id: 'phl_manila',
+    name: 'Manila',
+    countryLabel: 'Luzon, Philippines',
+    lat: 15.0,
+    lng: 121.0,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 14,
+    initialOwner: 'philippines',
+    legacyIncome: { funds: 26, supplies: 14, fuel: 10, manpower: 16, rare: 8 },
+    neighbors: [],
+    seaNeighbors: ['sea_south_china', 'sea_philippine'],
+  }),
+  buildProvince({
+    id: 'phl_davao',
+    name: 'Davao',
+    countryLabel: 'Mindanao, Philippines',
+    lat: 7.5,
+    lng: 125.0,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 9,
+    initialOwner: 'philippines',
+    legacyIncome: { funds: 18, supplies: 14, fuel: 10, manpower: 12, rare: 10 },
+    neighbors: [],
+    seaNeighbors: ['sea_south_china', 'sea_philippine', 'sea_banda'],
+  }),
+  buildProvince({
+    id: 'idn_medan',
+    name: 'Medan',
+    countryLabel: 'Sumatra, Indonesia',
+    lat: 2.2,
+    lng: 98.8,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 10,
+    initialOwner: 'indonesia',
+    legacyIncome: { funds: 20, supplies: 14, fuel: 16, manpower: 14, rare: 8 },
+    neighbors: [],
+    seaNeighbors: ['sea_andaman', 'sea_malacca', 'sea_indian_south', 'sea_java'],
+  }),
+  buildProvince({
+    id: 'idn_kalimantan',
+    name: 'Balikpapan',
+    countryLabel: 'Kalimantan, Indonesia',
+    lat: 0.2,
+    lng: 114.0,
+    isSea: false,
+    isCapital: true,
+    isCoastal: true,
+    vpValue: 15,
+    initialOwner: 'indonesia',
+    legacyIncome: { funds: 28, supplies: 16, fuel: 16, manpower: 18, rare: 12 },
+    neighbors: ['mys_sarawak'],
+    seaNeighbors: ['sea_south_china', 'sea_java', 'sea_banda'],
+  }),
+  buildProvince({
+    id: 'idn_sulawesi',
+    name: 'Makassar',
+    countryLabel: 'Sulawesi, Indonesia',
+    lat: -1.8,
+    lng: 120.2,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 9,
+    initialOwner: 'indonesia',
+    legacyIncome: { funds: 18, supplies: 14, fuel: 12, manpower: 12, rare: 10 },
+    neighbors: [],
+    seaNeighbors: ['sea_java', 'sea_banda'],
+  }),
+  buildProvince({
+    id: 'idn_papua',
+    name: 'Jayapura',
+    countryLabel: 'Papua, Indonesia',
+    lat: -2.9,
+    lng: 134.5,
+    isSea: false,
+    isCoastal: true,
+    vpValue: 8,
+    initialOwner: 'indonesia',
+    legacyIncome: { funds: 16, supplies: 12, fuel: 12, manpower: 10, rare: 14 },
+    neighbors: [],
+    seaNeighbors: ['sea_banda', 'sea_philippine'],
+  }),
+
+  // === 7 NEW STRATEGIC SEA ZONES & CHOKEPOINTS (CoN:WW3 maritime network) ===
+  buildProvince({
+    id: 'sea_hormuz',
+    name: 'Strait of Hormuz',
+    countryLabel: 'Chokepoint',
+    lat: 25.0,
+    lng: 58.6,
+    isSea: true,
+    vpValue: 0,
+    initialOwner: 'neutral',
+    legacyIncome: {},
+    neighbors: [],
+    seaNeighbors: ['sea_arabian', 'irn_bandar', 'omn_muscat', 'are_fujairah', 'pak_balochistan'],
+  }),
+  buildProvince({
+    id: 'sea_malacca',
+    name: 'Strait of Malacca',
+    countryLabel: 'Chokepoint',
+    lat: 2.6,
+    lng: 101.0,
+    isSea: true,
+    vpValue: 0,
+    initialOwner: 'neutral',
+    legacyIncome: {},
+    neighbors: [],
+    seaNeighbors: ['sea_andaman', 'sea_south_china', 'sea_java', 'mys_kl', 'idn_medan'],
+  }),
+  buildProvince({
+    id: 'sea_java',
+    name: 'Java Sea',
+    countryLabel: 'Sea Zone',
+    lat: -2.8,
+    lng: 109.5,
+    isSea: true,
+    vpValue: 0,
+    initialOwner: 'neutral',
+    legacyIncome: {},
+    neighbors: [],
+    seaNeighbors: ['sea_malacca', 'sea_south_china', 'sea_indian_south', 'sea_banda', 'idn_medan', 'idn_kalimantan', 'idn_sulawesi', 'mys_sarawak'],
+  }),
+  buildProvince({
+    id: 'sea_banda',
+    name: 'Banda Sea',
+    countryLabel: 'Sea Zone',
+    lat: 2.2,
+    lng: 122.0,
+    isSea: true,
+    vpValue: 0,
+    initialOwner: 'neutral',
+    legacyIncome: {},
+    neighbors: [],
+    seaNeighbors: ['sea_java', 'sea_south_china', 'sea_philippine', 'idn_kalimantan', 'idn_sulawesi', 'idn_papua', 'mys_sarawak', 'brn_bsb', 'phl_davao'],
+  }),
+  buildProvince({
+    id: 'sea_philippine',
+    name: 'Philippine Sea',
+    countryLabel: 'Sea Zone',
+    lat: 19.0,
+    lng: 129.0,
+    isSea: true,
+    vpValue: 0,
+    initialOwner: 'neutral',
+    legacyIncome: {},
+    neighbors: [],
+    seaNeighbors: ['sea_east_china', 'sea_south_china', 'sea_banda', 'sea_japan', 'twn_taipei', 'phl_manila', 'phl_davao', 'jpn_fukuoka', 'jpn_osaka', 'jpn_tokyo', 'idn_papua'],
+  }),
+  buildProvince({
+    id: 'sea_yellow',
+    name: 'Yellow Sea',
+    countryLabel: 'Sea Zone',
+    lat: 36.2,
+    lng: 123.5,
+    isSea: true,
+    vpValue: 0,
+    initialOwner: 'neutral',
+    legacyIncome: {},
+    neighbors: [],
+    seaNeighbors: ['sea_east_china', 'chn_beijing', 'chn_northeast', 'chn_east', 'prk_pyongyang', 'kor_seoul'],
+  }),
+  buildProvince({
+    id: 'sea_japan',
+    name: 'Sea of Japan',
+    countryLabel: 'Sea Zone',
+    lat: 40.0,
+    lng: 134.0,
+    isSea: true,
+    vpValue: 0,
+    initialOwner: 'neutral',
+    legacyIncome: {},
+    neighbors: [],
+    seaNeighbors: ['sea_east_china', 'sea_philippine', 'rus_vladivostok', 'prk_pyongyang', 'kor_seoul', 'jpn_fukuoka', 'jpn_osaka', 'jpn_tokyo'],
   }),
 ];
+
+attachPromotedCountryPolygons(PROVINCE_DEFS);
+normalizeBidirectionalLinks(PROVINCE_DEFS);
 
 export const TOTAL_LAND_VP = PROVINCE_DEFS.reduce(
   (sum, p) => sum + (p.isSea ? 0 : p.vpValue),
   0
 );
 
-// Victory threshold = ~55% of total land VP, rounded to nearest 10
-export const VP_TARGET = Math.round((TOTAL_LAND_VP * 0.55) / 10) * 10;
+// Victory threshold = ~40% of total land VP on 32-nation map, rounded to nearest 10
+export const VP_TARGET = Math.round((TOTAL_LAND_VP * 0.4) / 10) * 10;
 
 export const PROVINCE_MAP: Record<string, ProvinceDef> = Object.fromEntries(
   PROVINCE_DEFS.map((p) => [p.id, p])
@@ -1078,5 +1941,21 @@ export const INTEL_CORPUS: IntelCorpusEntry[] = [
     subtitle: 'Stability Doctrine',
     text: 'Captured cities drop below 34% morale and risk armed insurgency rebellions if left ungarrisoned. Keep infantry until morale recovers.',
     refId: 'infantry',
+  },
+  {
+    id: 'doc-chokepoints',
+    kind: 'doctrine',
+    title: 'Malacca & Hormuz Maritime Chokepoints',
+    subtitle: 'Global Sea Control',
+    text: 'Like Conflict of Nations: WW3, the Strait of Hormuz and Strait of Malacca funnel global naval traffic. Stack Frigates, Cruisers, and submarines there to blockade continents.',
+    refId: 'cruiser',
+  },
+  {
+    id: 'doc-siberian-corridor',
+    kind: 'doctrine',
+    title: 'Trans-Siberian & Steppe Land Corridors',
+    subtitle: 'Continental Maneuver',
+    text: 'Russia, Kazakhstan, and Mongolia connect northern Asia to China via wide highway/rail corridors. Use mechanized armor and mobile artillery on long steppe fronts.',
+    refId: 'tank',
   },
 ];

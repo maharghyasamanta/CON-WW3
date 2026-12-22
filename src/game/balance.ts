@@ -185,14 +185,14 @@ export const BUILDING_DEFS: Record<BuildingType, BuildingBalanceDef> = {
     summary: 'Unlocks mechanized armor, artillery, SAMs & theater defense systems.',
   },
   airbase: {
-    name: 'Air Base',
-    short: 'Airbase',
+    name: 'Air Base / Airport',
+    short: 'Airfield',
     maxLevel: 5,
     baseCostMoney: 290,
     baseCostSupplies: 140,
     baseCostComponents: 140,
     buildSec: 14,
-    summary: 'Deploys helicopters, fighters, UAVs, heavy bombers & stealth wings.',
+    summary: 'Deploys air wings & airlifts land troops to/from islands and airfields (+6° range/lvl).',
   },
   navalbase: {
     name: 'Naval Base',
