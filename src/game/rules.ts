@@ -1,0 +1,297 @@
+import {
+  BUILDING_DEFS,
+  FACTION_DEFS,
+  PROVINCE_MAP,
+  TECH_NODES,
+  UNIT_DEFS,
+} from './mapData';
+import {
+  BuildingType,
+  Domain,
+  FactionId,
+  GameState,
+  NationState,
+  ProvinceDef,
+  ProvinceState,
+  Resources,
+  UnitEntity,
+  UnitType,
+} from './types';
+
+export function getTechModifiers(nation: NationState) {
+  const unlockedSet = new Set(nation.tech.unlocked);
+  const attackMult: Record<string, number> = {};
+  const hpMult: Record<string, number> = {};
+  let incomeMult = 1;
+  let speedMult = 1;
+  let fortBonus = 0;
+
+  for (const node of TECH_NODES) {
+    if (!unlockedSet.has(node.id)) continue;
+    if (node.effects.incomeMult) incomeMult *= node.effects.incomeMult;
+    if (node.effects.speedMult) speedMult *= node.effects.speedMult;
+    if (node.effects.fortBonus) fortBonus += node.effects.fortBonus;
+    if (node.effects.attackMult) {
+      for (const [k, v] of Object.entries(node.effects.attackMult)) {
+        attackMult[k] = (attackMult[k] ?? 1) * v;
+      }
+    }
+    if (node.effects.hpMult) {
+      for (const [k, v] of Object.entries(node.effects.hpMult)) {
+        hpMult[k] = (hpMult[k] ?? 1) * v;
+      }
+    }
+  }
+
+  return { attackMult, hpMult, incomeMult, speedMult, fortBonus };
+}
+
+export function canAfford(resources: Resources, cost: Partial<Resources>): boolean {
+  return (
+    resources.funds >= (cost.funds ?? 0) &&
+    resources.supplies >= (cost.supplies ?? 0) &&
+    resources.fuel >= (cost.fuel ?? 0) &&
+    resources.manpower >= (cost.manpower ?? 0) &&
+    resources.rare >= (cost.rare ?? 0)
+  );
+}
+
+export function deductCost(resources: Resources, cost: Partial<Resources>): Resources {
+  return {
+    funds: Math.max(0, resources.funds - (cost.funds ?? 0)),
+    supplies: Math.max(0, resources.supplies - (cost.supplies ?? 0)),
+    fuel: Math.max(0, resources.fuel - (cost.fuel ?? 0)),
+    manpower: Math.max(0, resources.manpower - (cost.manpower ?? 0)),
+    rare: Math.max(0, resources.rare - (cost.rare ?? 0)),
+  };
+}
+
+export function getBuildingCost(type: BuildingType, currentLevel: number): Partial<Resources> {
+  const def = BUILDING_DEFS[type];
+  const scale = 1 + currentLevel * 0.55;
+  return {
+    funds: Math.round(def.baseCostFunds * scale),
+    supplies: Math.round(def.baseCostSupplies * scale),
+  };
+}
+
+export function getProvinceIncomePerHour(
+  def: ProvinceDef,
+  pState: ProvinceState,
+  nation: NationState | undefined
+): Resources {
+  const industryMult = 1 + (pState.buildings.industry ?? 0) * 0.35;
+  const techMult = nation ? getTechModifiers(nation).incomeMult : 1;
+  const mult = industryMult * techMult * 0.25; // scaled per game hour
+
+  return {
+    funds: (def.baseIncome.funds ?? 0) * mult,
+    supplies: (def.baseIncome.supplies ?? 0) * mult,
+    fuel: (def.baseIncome.fuel ?? 0) * mult,
+    manpower: (def.baseIncome.manpower ?? 0) * mult,
+    rare: (def.baseIncome.rare ?? 0) * mult,
+  };
+}
+
+export function getNationIncomePerHour(state: GameState, factionId: FactionId): Resources {
+  const total: Resources = { funds: 0, supplies: 0, fuel: 0, manpower: 0, rare: 0 };
+  const nation = state.nations[factionId];
+  for (const pState of Object.values(state.provinces)) {
+    if (pState.owner !== factionId) continue;
+    const def = PROVINCE_MAP[pState.id];
+    if (!def || def.isSea) continue;
+    const inc = getProvinceIncomePerHour(def, pState, nation);
+    total.funds += inc.funds;
+    total.supplies += inc.supplies;
+    total.fuel += inc.fuel;
+    total.manpower += inc.manpower;
+    total.rare += inc.rare;
+  }
+  return total;
+}
+
+export function getVictoryPoints(state: GameState, factionId: FactionId): number {
+  let vp = 0;
+  for (const pState of Object.values(state.provinces)) {
+    if (pState.owner === factionId) {
+      vp += PROVINCE_MAP[pState.id]?.vpValue ?? 0;
+    }
+  }
+  return vp;
+}
+
+export function getProvinceCount(state: GameState, factionId: FactionId): number {
+  let count = 0;
+  for (const pState of Object.values(state.provinces)) {
+    if (pState.owner === factionId && !PROVINCE_MAP[pState.id]?.isSea) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function canUnitEnter(domain: Domain, target: ProvinceDef): boolean {
+  if (domain === 'air') return true;
+  if (domain === 'sea') return Boolean(target.isSea || target.isCoastal);
+  return !target.isSea;
+}
+
+export function getNeighborsForDomain(provinceId: string, domain: Domain): string[] {
+  const def = PROVINCE_MAP[provinceId];
+  if (!def) return [];
+  if (domain === 'air') {
+    const set = new Set<string>([...def.neighbors, ...(def.seaNeighbors ?? [])]);
+    return Array.from(set);
+  }
+  if (domain === 'sea') {
+    const set = new Set<string>(def.seaNeighbors ?? []);
+    if (def.isSea) {
+      for (const n of def.neighbors) set.add(n);
+    }
+    return Array.from(set).filter((id) => {
+      const target = PROVINCE_MAP[id];
+      return target && (target.isSea || target.isCoastal);
+    });
+  }
+  return def.neighbors.filter((id) => {
+    const target = PROVINCE_MAP[id];
+    return target && !target.isSea;
+  });
+}
+
+// Shortest BFS path between provinces respecting unit domain
+export function findRoute(fromId: string, toId: string, domain: Domain): string[] | null {
+  if (fromId === toId) return [];
+  const start = PROVINCE_MAP[fromId];
+  const end = PROVINCE_MAP[toId];
+  if (!start || !end || !canUnitEnter(domain, end)) return null;
+
+  const queue: string[][] = [[fromId]];
+  const visited = new Set<string>([fromId]);
+
+  while (queue.length > 0) {
+    const path = queue.shift()!;
+    const current = path[path.length - 1];
+    const neighbors = getNeighborsForDomain(current, domain);
+    for (const nextId of neighbors) {
+      if (visited.has(nextId)) continue;
+      const nextPath = [...path, nextId];
+      if (nextId === toId) {
+        return nextPath.slice(1); // exclude origin
+      }
+      visited.add(nextId);
+      queue.push(nextPath);
+    }
+  }
+  return null;
+}
+
+export function canRecruitUnit(
+  unitType: UnitType,
+  pState: ProvinceState,
+  nation: NationState
+): { ok: boolean; reason?: string } {
+  const def = UNIT_DEFS[unitType];
+  const prov = PROVINCE_MAP[pState.id];
+  if (!prov || prov.isSea) return { ok: false, reason: 'Cannot build at sea' };
+  if (def.domain === 'sea' && !prov.isCoastal) {
+    return { ok: false, reason: 'Coastal port required' };
+  }
+  if (def.requiresBuilding) {
+    const lvl = pState.buildings[def.requiresBuilding.type] ?? 0;
+    if (lvl < def.requiresBuilding.level) {
+      return {
+        ok: false,
+        reason: `Requires ${BUILDING_DEFS[def.requiresBuilding.type].short} Lv.${def.requiresBuilding.level}`,
+      };
+    }
+  }
+  if (!canAfford(nation.resources, def.cost)) {
+    return { ok: false, reason: 'Insufficient resources' };
+  }
+  return { ok: true };
+}
+
+export function computeAttackDamage(
+  attacker: UnitEntity,
+  defender: UnitEntity,
+  attackerNation: NationState | undefined,
+  defenderNation: NationState | undefined,
+  defenderProvince: ProvinceState | undefined
+): number {
+  const aDef = UNIT_DEFS[attacker.type];
+  const dDef = UNIT_DEFS[defender.type];
+  const aMods = attackerNation ? getTechModifiers(attackerNation) : null;
+  const dMods = defenderNation ? getTechModifiers(defenderNation) : null;
+
+  const techAtk = aMods?.attackMult[attacker.type] ?? 1;
+  const bonus = aDef.bonusVs[defender.type] ?? 1;
+  const vetBonus = 1 + attacker.vetRank * 0.12;
+  const healthFactor = 0.55 + 0.45 * (attacker.hp / attacker.maxHp);
+
+  const rawAttack = aDef.attack * techAtk * bonus * vetBonus * healthFactor;
+  const fortLevel = defenderProvince?.buildings.fort ?? 0;
+  const fortMitigation = Math.min(0.65, fortLevel * 0.16 + (dMods?.fortBonus ?? 0));
+  const armorFactor = 1 - Math.min(0.45, dDef.defense / 95);
+
+  return Math.max(4, Math.round(rawAttack * (1 - fortMitigation) * (0.75 + armorFactor * 0.5)));
+}
+
+export function isHostile(state: GameState, a: FactionId, b: FactionId): boolean {
+  if (a === b) return false;
+  if (a === 'neutral' || b === 'neutral') return false;
+  return state.nations[a]?.diplomacy[b] === 'war' || state.nations[b]?.diplomacy[a] === 'war';
+}
+
+export function canCaptureProvince(unit: UnitEntity, pState: ProvinceState, state: GameState): boolean {
+  const def = PROVINCE_MAP[pState.id];
+  if (!def || def.isSea) return false;
+  if (pState.owner === unit.owner) return false;
+  const uDef = UNIT_DEFS[unit.type];
+  if (uDef.domain !== 'land') return false; // only land units occupy provinces!
+  if (pState.owner === 'neutral') return true;
+  return isHostile(state, unit.owner, pState.owner);
+}
+
+export function getDominantFactionLabel(factionId: FactionId): string {
+  return FACTION_DEFS[factionId]?.name ?? factionId;
+}
+
+export function evaluateGameOutcome(state: GameState): 'victory' | 'defeat' | null {
+  if (state.phase !== 'playing') return null;
+  const playerVp = getVictoryPoints(state, state.playerFaction);
+  if (playerVp >= state.vpTarget) return 'victory';
+  const playerProvs = getProvinceCount(state, state.playerFaction);
+  const playerUnits = state.units.filter((u) => u.owner === state.playerFaction && u.hp > 0).length;
+  if (playerProvs === 0 && playerUnits === 0) return 'defeat';
+  if (playerProvs === 0) {
+    // Allow brief last stand only if land units are still moving to recapture
+    const landUnits = state.units.filter(
+      (u) => u.owner === state.playerFaction && UNIT_DEFS[u.type].domain === 'land'
+    );
+    if (landUnits.length === 0) return 'defeat';
+  }
+  return null;
+}
+
+// Compute heading angle (radians) from lng/lat delta on equirectangular plane
+export function computeHeading(fromLat: number, fromLng: number, toLat: number, toLng: number): number {
+  const dx = toLng - fromLng;
+  const dy = -(toLat - fromLat); // screen Y down
+  return Math.atan2(dy, dx);
+}
+
+export function cosineSimilarity(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  let magA = 0;
+  let magB = 0;
+  for (let i = 0; i < len; i++) {
+    dot += a[i] * b[i];
+    magA += a[i] * a[i];
+    magB += b[i] * b[i];
+  }
+  if (magA === 0 || magB === 0) return 0;
+  return dot / (Math.sqrt(magA) * Math.sqrt(magB));
+}

@@ -1,0 +1,217 @@
+export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+
+export type FactionId = 'usa' | 'crimson' | 'eurasia' | 'pacific' | 'neutral';
+
+export type UnitType = 'infantry' | 'tank' | 'bomber' | 'cruiser' | 'submarine';
+
+export type Domain = 'land' | 'sea' | 'air';
+
+export type BuildingType = 'industry' | 'airbase' | 'navalbase' | 'fort';
+
+export type DiplomaticStatus = 'war' | 'peace' | 'pact' | 'coalition';
+
+export type TechBranch = 'armor' | 'air' | 'naval' | 'defense';
+
+export type AiDoctrine = 'expansionist' | 'naval' | 'fortified';
+
+export interface Resources {
+  funds: number;
+  supplies: number;
+  fuel: number;
+  manpower: number;
+  rare: number;
+}
+
+export interface FactionDef {
+  id: FactionId;
+  name: string;
+  shortName: string;
+  color: string;
+  territoryFill: string;
+  borderColor: string;
+  accentColor: string;
+  flagCode: string;
+  capitalId: string;
+  doctrine?: AiDoctrine;
+  description: string;
+}
+
+export interface ProvinceDef {
+  id: string;
+  name: string;
+  countryLabel: string;
+  lat: number;
+  lng: number;
+  isSea: boolean;
+  isCapital?: boolean;
+  isCoastal?: boolean;
+  vpValue: number;
+  initialOwner: FactionId;
+  baseIncome: Partial<Resources>;
+  neighbors: string[];
+  seaNeighbors?: string[];
+  polygon: Array<[number, number]>; // [lat, lng] approximate territory hull for crisp washes
+}
+
+export interface ProvinceState {
+  id: string;
+  owner: FactionId;
+  hp: number; // garrison / morale 0..100
+  maxHp: number;
+  buildings: Record<BuildingType, number>; // level 0..3
+  captureProgress: number; // 0..100
+  capturingBy: FactionId | null;
+  underAttackTimer: number;
+  productionQueue: ProductionItem[];
+}
+
+export interface ProductionItem {
+  id: string;
+  kind: 'unit' | 'building';
+  unitType?: UnitType;
+  buildingType?: BuildingType;
+  remainingSec: number;
+  totalSec: number;
+}
+
+export interface UnitDef {
+  type: UnitType;
+  name: string;
+  shortName: string;
+  domain: Domain;
+  cost: Partial<Resources>;
+  buildSec: number;
+  maxHp: number;
+  attack: number;
+  defense: number;
+  speed: number; // normalized map distance / sec
+  role: string;
+  bonusVs: Partial<Record<UnitType, number>>; // multiplier bonus
+  requiresBuilding?: { type: BuildingType; level: number };
+  requiresTech?: string;
+}
+
+export interface UnitEntity {
+  id: string;
+  type: UnitType;
+  owner: FactionId;
+  provinceId: string;
+  // Smooth world coords (lat/lng)
+  lat: number;
+  lng: number;
+  heading: number; // radians
+  hp: number;
+  maxHp: number;
+  path: string[]; // queue of destination province IDs
+  moveProgress: number; // 0..1 along current edge
+  fromProvinceId: string | null;
+  toProvinceId: string | null;
+  attackCooldown: number;
+  hitFlash: number;
+  vetRank: number; // 0..3
+  kills: number;
+  targetUnitId: string | null;
+  smokeTimer: number;
+}
+
+export interface TechNode {
+  id: string;
+  name: string;
+  branch: TechBranch;
+  tier: 1 | 2;
+  description: string;
+  costFunds: number;
+  costRare: number;
+  researchSec: number;
+  requires?: string;
+  effects: {
+    attackMult?: Record<string, number>;
+    hpMult?: Record<string, number>;
+    incomeMult?: number;
+    speedMult?: number;
+    fortBonus?: number;
+  };
+}
+
+export interface TechState {
+  unlocked: string[];
+  activeId: string | null;
+  remainingSec: number;
+  totalSec: number;
+}
+
+export interface NationState {
+  id: FactionId;
+  resources: Resources;
+  tech: TechState;
+  relations: Record<FactionId, number>; // -100 to 100
+  diplomacy: Record<FactionId, DiplomaticStatus>;
+  aiTimer: number;
+  unitsDestroyed: number;
+  unitsLost: number;
+  provincesCaptured: number;
+}
+
+export interface VisualEffect {
+  id: string;
+  kind: 'explosion' | 'smoke' | 'muzzle' | 'sonar' | 'capture' | 'shell' | 'missile';
+  lat: number;
+  lng: number;
+  targetLat?: number;
+  targetLng?: number;
+  age: number;
+  life: number;
+  radius: number;
+  color: string;
+}
+
+export interface GameEvent {
+  id: string;
+  day: number;
+  hour: number;
+  text: string;
+  tone: 'info' | 'combat' | 'capture' | 'diplomacy' | 'tech' | 'alert';
+  provinceId?: string;
+}
+
+export interface CampaignStats {
+  outcome: 'victory' | 'defeat';
+  daysElapsed: number;
+  victoryPoints: number;
+  vpTarget: number;
+  provincesHeld: number;
+  unitsDestroyed: number;
+  techsUnlocked: number;
+  commanderName: string;
+  factionName: string;
+}
+
+export interface GameState {
+  phase: GamePhase;
+  commanderName: string;
+  playerFaction: FactionId;
+  simTimeSec: number; // total elapsed game seconds
+  day: number;
+  hour: number;
+  speed: 0 | 1 | 2 | 4; // 0 = paused sim
+  vpTarget: number;
+  nations: Record<FactionId, NationState>;
+  provinces: Record<string, ProvinceState>;
+  units: UnitEntity[];
+  effects: VisualEffect[];
+  events: GameEvent[];
+  selectedProvinceId: string | null;
+  selectedUnitId: string | null;
+  trauma: number; // camera shake trauma 0..1
+  endSnapshot: CampaignStats | null;
+  nextEntitySeq: number;
+}
+
+export interface IntelCorpusEntry {
+  id: string;
+  kind: 'unit' | 'province' | 'tech' | 'doctrine';
+  title: string;
+  subtitle: string;
+  text: string;
+  refId: string;
+}

@@ -1,0 +1,746 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Brain,
+  FlaskConical,
+  Globe,
+  Handshake,
+  Loader2,
+  Radio,
+  Search,
+  Send,
+  Square,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  FACTION_DEFS,
+  INTEL_CORPUS,
+  PLAYABLE_FACTIONS,
+  PROVINCE_MAP,
+  TECH_NODES,
+} from '../game/mapData';
+import { getVictoryPoints } from '../game/rules';
+import { startGenieWorld, GenieWorldHandle } from '../game/genieClient';
+import { DiplomaticStatus, FactionId, GameState } from '../game/types';
+import { ActiveDrawer } from './HudOverlay';
+
+interface CommandDrawersProps {
+  activeDrawer: ActiveDrawer;
+  gameState: GameState;
+  onClose: () => void;
+  onStartResearch: (techId: string) => void;
+  onSetDiplomacy: (target: FactionId, status: DiplomaticStatus) => void;
+  onSendTribute: (target: FactionId) => void;
+  onFocusProvince: (provinceId: string) => void;
+}
+
+type IntelTab = 'tactical' | 'strategy' | 'search' | 'research' | 'recon';
+
+export function CommandDrawers({
+  activeDrawer,
+  gameState,
+  onClose,
+  onStartResearch,
+  onSetDiplomacy,
+  onSendTribute,
+  onFocusProvince,
+}: CommandDrawersProps) {
+  const [intelTab, setIntelTab] = useState<IntelTab>('tactical');
+
+  // Tactical (gemini-3.5-flash-lite)
+  const [tacticalPrompt, setTacticalPrompt] = useState('What should I prioritize next turn?');
+  const [tacticalOut, setTacticalOut] = useState('');
+  const [tacticalErr, setTacticalErr] = useState('');
+  const [tacticalBusy, setTacticalBusy] = useState(false);
+
+  // Strategy (gemini-4-carbon, thinking_level: high)
+  const [strategyPrompt, setStrategyPrompt] = useState('Design a two-front campaign plan to win VP control.');
+  const [strategyOut, setStrategyOut] = useState('');
+  const [strategyThoughts, setStrategyThoughts] = useState('');
+  const [strategyErr, setStrategyErr] = useState('');
+  const [strategyBusy, setStrategyBusy] = useState(false);
+
+  // Semantic Search (gemini-embedding-2)
+  const [searchQuery, setSearchQuery] = useState('how to counter enemy missile cruisers');
+  const [searchResults, setSearchResults] = useState<Array<{ id: string; score: number }>>([]);
+  const [searchErr, setSearchErr] = useState('');
+  const [searchBusy, setSearchBusy] = useState(false);
+
+  // Deep Research (deep-research-preview-04-2026)
+  const [researchTopic, setResearchTopic] = useState('North Atlantic naval chokepoints and submarine warfare');
+  const [researchStatus, setResearchStatus] = useState('');
+  const [researchOut, setResearchOut] = useState('');
+  const [researchCitations, setResearchCitations] = useState<Array<{ url: string; title?: string }>>([]);
+  const [researchErr, setResearchErr] = useState('');
+  const [researchBusy, setResearchBusy] = useState(false);
+  const pollRef = useRef<number | null>(null);
+
+  // Live Field Recon (models/genie-4 WebRTC)
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const genieRef = useRef<GenieWorldHandle | null>(null);
+  const [genieStatus, setGenieStatus] = useState<'idle' | 'connecting' | 'live' | 'error'>('idle');
+  const [genieErr, setGenieErr] = useState('');
+
+  // Clean up Genie 4 & research polling on unmount / close
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) window.clearInterval(pollRef.current);
+      if (genieRef.current) {
+        genieRef.current.stop().catch(() => {});
+        genieRef.current = null;
+      }
+    };
+  }, []);
+
+  if (activeDrawer === 'none') return null;
+
+  const nation = gameState.nations[gameState.playerFaction];
+
+  const buildTheaterSnapshot = () => {
+    const myProvs = Object.values(gameState.provinces)
+      .filter((p) => p.owner === gameState.playerFaction)
+      .map((p) => PROVINCE_MAP[p.id]?.name);
+    const myUnits = gameState.units.filter((u) => u.owner === gameState.playerFaction);
+    const enemyUnits = gameState.units.filter((u) => u.owner !== gameState.playerFaction && u.owner !== 'neutral');
+    return {
+      day: gameState.day,
+      faction: FACTION_DEFS[gameState.playerFaction].name,
+      vp: getVictoryPoints(gameState, gameState.playerFaction),
+      vpTarget: gameState.vpTarget,
+      resources: {
+        funds: Math.round(nation.resources.funds),
+        supplies: Math.round(nation.resources.supplies),
+        fuel: Math.round(nation.resources.fuel),
+        rare: Math.round(nation.resources.rare),
+      },
+      provincesOwned: myProvs,
+      friendlyUnits: myUnits.length,
+      rivalUnits: enemyUnits.length,
+      wars: Object.entries(nation.diplomacy)
+        .filter(([, st]) => st === 'war')
+        .map(([fid]) => FACTION_DEFS[fid as FactionId]?.name),
+      unlockedTechs: nation.tech.unlocked,
+    };
+  };
+
+  const runTactical = async () => {
+    if (!tacticalPrompt.trim()) return;
+    setTacticalBusy(true);
+    setTacticalErr('');
+    setTacticalOut('');
+    try {
+      const res = await fetch('/api/ai/tactical', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: tacticalPrompt, context: buildTheaterSnapshot() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Request failed');
+      setTacticalOut(data.text || 'No response returned.');
+    } catch (err) {
+      setTacticalErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTacticalBusy(false);
+    }
+  };
+
+  const runStrategy = async () => {
+    if (!strategyPrompt.trim()) return;
+    setStrategyBusy(true);
+    setStrategyErr('');
+    setStrategyOut('');
+    setStrategyThoughts('');
+    try {
+      const res = await fetch('/api/ai/strategy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: strategyPrompt, context: buildTheaterSnapshot() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Request failed');
+      setStrategyOut(data.text || 'No analysis returned.');
+      setStrategyThoughts(data.thoughtSummary || '');
+    } catch (err) {
+      setStrategyErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStrategyBusy(false);
+    }
+  };
+
+  const runSemanticSearch = async () => {
+    if (!searchQuery.trim()) return;
+    setSearchBusy(true);
+    setSearchErr('');
+    setSearchResults([]);
+    try {
+      const res = await fetch('/api/ai/embed-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: searchQuery,
+          documents: INTEL_CORPUS.map((d) => ({ id: d.id, title: d.title, text: d.text })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Search failed');
+      setSearchResults(data.results || []);
+    } catch (err) {
+      setSearchErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSearchBusy(false);
+    }
+  };
+
+  const runDeepResearch = async () => {
+    if (!researchTopic.trim()) return;
+    if (pollRef.current) window.clearInterval(pollRef.current);
+    setResearchBusy(true);
+    setResearchErr('');
+    setResearchOut('');
+    setResearchCitations([]);
+    setResearchStatus('Launching autonomous research agent...');
+    try {
+      const res = await fetch('/api/ai/research/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic: researchTopic }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not start deep research');
+      const id = data.interactionId;
+      setResearchStatus(`Researching (${id.slice(0, 8)})...`);
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const poll = await fetch(`/api/ai/research/${encodeURIComponent(id)}`);
+          const pData = await poll.json();
+          if (!poll.ok) throw new Error(pData.error || 'Polling error');
+          if (pData.thoughtSummary) setResearchStatus(pData.thoughtSummary.slice(0, 140));
+          if (pData.status === 'completed') {
+            if (pollRef.current) window.clearInterval(pollRef.current);
+            setResearchOut(pData.text || 'Completed.');
+            setResearchCitations(pData.citations || []);
+            setResearchStatus('Completed');
+            setResearchBusy(false);
+          } else if (pData.status === 'failed') {
+            if (pollRef.current) window.clearInterval(pollRef.current);
+            setResearchErr(pData.error || 'Research task failed.');
+            setResearchBusy(false);
+          }
+        } catch (err) {
+          if (pollRef.current) window.clearInterval(pollRef.current);
+          setResearchErr(err instanceof Error ? err.message : String(err));
+          setResearchBusy(false);
+        }
+      }, 6000);
+    } catch (err) {
+      setResearchErr(err instanceof Error ? err.message : String(err));
+      setResearchBusy(false);
+    }
+  };
+
+  const startRecon = async () => {
+    setGenieStatus('connecting');
+    setGenieErr('');
+    try {
+      const res = await fetch('/api/ai/genie-session', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not launch Genie 4 session.');
+      if (!videoRef.current) throw new Error('Video surface unavailable.');
+      const prov = gameState.selectedProvinceId ? PROVINCE_MAP[gameState.selectedProvinceId] : null;
+      const worldPrompt = `First-person aerial reconnaissance drone flying steadily forward over ${prov?.name ?? 'the North Atlantic'} modern coastal theater with naval cruisers, ocean spray, distant smoke plumes, overcast daylight, wind rushing and distant propeller propulsion, no music, no camera cuts.`;
+      const handle = await startGenieWorld(
+        videoRef.current,
+        data.interactionId,
+        data.authToken,
+        worldPrompt,
+        (msg) => {
+          setGenieErr(msg);
+          setGenieStatus('error');
+        },
+        () => setGenieStatus('idle')
+      );
+      genieRef.current = handle;
+      setGenieStatus('live');
+    } catch (err) {
+      setGenieErr(err instanceof Error ? err.message : String(err));
+      setGenieStatus('error');
+    }
+  };
+
+  const stopRecon = async () => {
+    if (genieRef.current) {
+      await genieRef.current.stop();
+      genieRef.current = null;
+    }
+    setGenieStatus('idle');
+  };
+
+  return (
+    <aside
+      aria-label={
+        activeDrawer === 'research'
+          ? 'Research Tree'
+          : activeDrawer === 'diplomacy'
+            ? 'Diplomacy'
+            : 'Intelligence and AI Command'
+      }
+      className="pointer-events-auto fixed right-2.5 top-16 bottom-14 z-30 flex w-[calc(100vw-20px)] max-w-[400px] flex-col overflow-hidden rounded-lg border border-sky-200/30 shadow-2xl"
+      style={{ backgroundColor: 'rgba(11, 24, 36, 0.96)' }}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-slate-700/80 px-4 py-3">
+        <div className="flex items-center gap-2">
+          {activeDrawer === 'research' && <FlaskConical className="h-4 w-4 text-sky-400" />}
+          {activeDrawer === 'diplomacy' && <Handshake className="h-4 w-4 text-amber-400" />}
+          {activeDrawer === 'intel' && <Brain className="h-4 w-4 text-emerald-400" />}
+          <h2 className="font-display text-lg font-bold tracking-wide text-white">
+            {activeDrawer === 'research'
+              ? 'Military Research'
+              : activeDrawer === 'diplomacy'
+                ? 'Foreign Diplomacy'
+                : 'Intel & Command AI'}
+          </h2>
+        </div>
+        <button
+          type="button"
+          aria-label="Close drawer"
+          onClick={onClose}
+          className="rounded p-1 text-slate-400 hover:bg-slate-700/60 hover:text-white cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto theater-scroll p-4 text-xs">
+        {/* RESEARCH DRAWER */}
+        {activeDrawer === 'research' && (
+          <div className="space-y-3">
+            {nation.tech.activeId && (
+              <div className="rounded-md border border-sky-400/40 bg-sky-950/40 p-3">
+                <div className="flex items-center justify-between font-semibold text-sky-200">
+                  <span>{TECH_NODES.find((t) => t.id === nation.tech.activeId)?.name}</span>
+                  <span className="font-mono-nums">{Math.ceil(nation.tech.remainingSec)}s</span>
+                </div>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-slate-800">
+                  <div
+                    className="h-full bg-sky-400"
+                    style={{
+                      width: `${Math.min(100, Math.round((1 - nation.tech.remainingSec / Math.max(1, nation.tech.totalSec)) * 100))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {TECH_NODES.map((node) => {
+              const unlocked = nation.tech.unlocked.includes(node.id);
+              const isActive = nation.tech.activeId === node.id;
+              const prereqMet = !node.requires || nation.tech.unlocked.includes(node.requires);
+              const affordable =
+                nation.resources.funds >= node.costFunds && nation.resources.rare >= node.costRare;
+              const canStart = !unlocked && !nation.tech.activeId && prereqMet && affordable;
+
+              return (
+                <div
+                  key={node.id}
+                  className={`rounded-md border p-3 ${
+                    unlocked
+                      ? 'border-emerald-500/40 bg-emerald-950/25'
+                      : isActive
+                        ? 'border-sky-400/60 bg-sky-950/25'
+                        : 'border-slate-700/70 bg-slate-900/50'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-white">{node.name}</div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        {node.branch.toUpperCase()} · Tier {node.tier}
+                      </div>
+                    </div>
+                    <span className="font-mono-nums text-[11px] text-emerald-300">
+                      {unlocked ? 'Done' : `$${node.costFunds} · ${node.costRare}R`}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-slate-300">{node.description}</p>
+                  {!unlocked && !isActive && (
+                    <button
+                      type="button"
+                      disabled={!canStart}
+                      onClick={() => onStartResearch(node.id)}
+                      className={`mt-2 w-full rounded px-3 py-1.5 text-[11px] font-semibold ${
+                        canStart
+                          ? 'bg-sky-500 text-slate-950 hover:bg-sky-400 cursor-pointer'
+                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                      }`}
+                    >
+                      {!prereqMet
+                        ? `Requires ${TECH_NODES.find((t) => t.id === node.requires)?.name}`
+                        : nation.tech.activeId
+                          ? 'Research Slot Busy'
+                          : affordable
+                            ? `Start Research (${node.researchSec}s)`
+                            : 'Insufficient Funds or Rare'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* DIPLOMACY DRAWER */}
+        {activeDrawer === 'diplomacy' && (
+          <div className="space-y-3">
+            {PLAYABLE_FACTIONS.filter((fid) => fid !== gameState.playerFaction).map((fid) => {
+              const fDef = FACTION_DEFS[fid];
+              const status = nation.diplomacy[fid];
+              const rel = nation.relations[fid];
+              const vp = getVictoryPoints(gameState, fid);
+
+              return (
+                <div
+                  key={fid}
+                  className="rounded-md border border-slate-700/80 bg-slate-900/55 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="inline-block h-3 w-3 rounded-sm border border-white/50"
+                        style={{ backgroundColor: fDef.color }}
+                      />
+                      <div>
+                        <div className="font-semibold text-white">{fDef.name}</div>
+                        <div className="font-mono-nums text-[10px] text-slate-400">
+                          {vp} VP · Relations {rel > 0 ? `+${rel}` : rel}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold uppercase ${
+                        status === 'war'
+                          ? 'text-red-400'
+                          : status === 'coalition'
+                            ? 'text-emerald-400'
+                            : 'text-sky-300'
+                      }`}
+                    >
+                      {status}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {status !== 'war' && (
+                      <button
+                        type="button"
+                        onClick={() => onSetDiplomacy(fid, 'war')}
+                        className="rounded bg-red-600/85 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-500 cursor-pointer"
+                      >
+                        Declare War
+                      </button>
+                    )}
+                    {status === 'war' && (
+                      <button
+                        type="button"
+                        onClick={() => onSetDiplomacy(fid, 'peace')}
+                        className="rounded border border-slate-500 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-100 hover:border-sky-400 cursor-pointer"
+                      >
+                        Ceasefire ($100)
+                      </button>
+                    )}
+                    {status === 'peace' && (
+                      <button
+                        type="button"
+                        onClick={() => onSetDiplomacy(fid, 'pact')}
+                        className="rounded border border-sky-400/50 bg-sky-950/60 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-900/60 cursor-pointer"
+                      >
+                        Sign Pact
+                      </button>
+                    )}
+                    {(status === 'peace' || status === 'pact') && (
+                      <button
+                        type="button"
+                        onClick={() => onSetDiplomacy(fid, 'coalition')}
+                        className="rounded border border-emerald-400/50 bg-emerald-950/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/60 cursor-pointer"
+                      >
+                        Coalition
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onSendTribute(fid)}
+                      className="rounded border border-amber-400/40 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:border-amber-300 cursor-pointer"
+                    >
+                      Aid ($120)
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* INTEL & AI COMMAND CENTER */}
+        {activeDrawer === 'intel' && (
+          <div className="space-y-3">
+            {/* Sub-tabs */}
+            <div className="grid grid-cols-5 gap-1 rounded-md bg-slate-900/90 p-1">
+              {(
+                [
+                  { id: 'tactical', label: 'Fast', icon: Zap },
+                  { id: 'strategy', label: 'Deep', icon: Brain },
+                  { id: 'search', label: 'Match', icon: Search },
+                  { id: 'research', label: 'Brief', icon: Globe },
+                  { id: 'recon', label: 'Recon', icon: Radio },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setIntelTab(id)}
+                  className={`flex flex-col items-center gap-0.5 rounded py-1.5 text-[10px] font-semibold cursor-pointer ${
+                    intelTab === id
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {intelTab === 'tactical' && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-300">
+                  Low-latency tactical orders powered by <span className="font-mono text-sky-300">gemini-3.5-flash-lite</span>.
+                </p>
+                <textarea
+                  rows={2}
+                  value={tacticalPrompt}
+                  onChange={(e) => setTacticalPrompt(e.target.value)}
+                  className="w-full rounded border border-slate-600/70 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  disabled={tacticalBusy}
+                  onClick={runTactical}
+                  className="flex w-full items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+                >
+                  {tacticalBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  Ask Operations Officer
+                </button>
+                {tacticalErr && (
+                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                    {tacticalErr}
+                  </div>
+                )}
+                {tacticalOut && (
+                  <div className="whitespace-pre-wrap rounded border border-slate-700 bg-slate-900/70 p-3 text-[11px] leading-relaxed text-slate-100">
+                    {tacticalOut}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {intelTab === 'strategy' && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-300">
+                  High-thinking multi-front war plan via <span className="font-mono text-sky-300">gemini-4-carbon</span> (requires paid key).
+                </p>
+                <textarea
+                  rows={2}
+                  value={strategyPrompt}
+                  onChange={(e) => setStrategyPrompt(e.target.value)}
+                  className="w-full rounded border border-slate-600/70 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  disabled={strategyBusy}
+                  onClick={runStrategy}
+                  className="flex w-full items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+                >
+                  {strategyBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Brain className="h-3.5 w-3.5" />}
+                  Generate War Room Plan
+                </button>
+                {strategyErr && (
+                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                    {strategyErr}
+                  </div>
+                )}
+                {strategyThoughts && (
+                  <details className="rounded border border-slate-700/80 bg-slate-900/50 p-2 text-[11px] text-slate-400">
+                    <summary className="cursor-pointer font-semibold text-slate-300">Reasoning Summary</summary>
+                    <p className="mt-1.5 whitespace-pre-wrap">{strategyThoughts}</p>
+                  </details>
+                )}
+                {strategyOut && (
+                  <div className="whitespace-pre-wrap rounded border border-slate-700 bg-slate-900/70 p-3 text-[11px] leading-relaxed text-slate-100">
+                    {strategyOut}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {intelTab === 'search' && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-300">
+                  Semantic similarity matching across units, provinces, techs, and doctrines via{' '}
+                  <span className="font-mono text-sky-300">gemini-embedding-2</span>.
+                </p>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') runSemanticSearch();
+                    }}
+                    placeholder="Search tactics, units, cities..."
+                    className="flex-1 rounded border border-slate-600/70 bg-slate-900 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={searchBusy}
+                    onClick={runSemanticSearch}
+                    className="rounded bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 cursor-pointer"
+                  >
+                    {searchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Match'}
+                  </button>
+                </div>
+                {searchErr && (
+                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                    {searchErr}
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  {searchResults.map((r) => {
+                    const entry = INTEL_CORPUS.find((d) => d.id === r.id);
+                    if (!entry) return null;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          if (entry.kind === 'province') onFocusProvince(entry.refId);
+                        }}
+                        className="w-full rounded border border-slate-700/80 bg-slate-900/70 p-2.5 text-left hover:border-sky-400/60 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white">{entry.title}</span>
+                          <span className="font-mono-nums text-[10px] text-emerald-300">
+                            {(r.score * 100).toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-sky-300">{entry.subtitle}</div>
+                        <div className="mt-1 text-[11px] text-slate-300">{entry.text}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {intelTab === 'research' && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-300">
+                  Autonomous web intelligence dossier via{' '}
+                  <span className="font-mono text-sky-300">deep-research-preview-04-2026</span> (requires paid key).
+                </p>
+                <input
+                  type="text"
+                  value={researchTopic}
+                  onChange={(e) => setResearchTopic(e.target.value)}
+                  className="w-full rounded border border-slate-600/70 bg-slate-900 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  disabled={researchBusy}
+                  onClick={runDeepResearch}
+                  className="flex w-full items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+                >
+                  {researchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
+                  Start Deep Research
+                </button>
+                {researchStatus && <div className="text-[11px] text-sky-300">{researchStatus}</div>}
+                {researchErr && (
+                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                    {researchErr}
+                  </div>
+                )}
+                {researchOut && (
+                  <div className="space-y-2 rounded border border-slate-700 bg-slate-900/70 p-3 text-[11px] leading-relaxed text-slate-100">
+                    <div className="whitespace-pre-wrap">{researchOut}</div>
+                    {researchCitations.length > 0 && (
+                      <div className="border-t border-slate-700 pt-2">
+                        <div className="mb-1 font-semibold text-sky-300">Sources</div>
+                        <ul className="space-y-1">
+                          {researchCitations.map((c, idx) => (
+                            <li key={idx}>
+                              <a
+                                href={c.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-sky-400 underline hover:text-sky-300"
+                              >
+                                {c.title || c.url}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {intelTab === 'recon' && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-300">
+                  Real-time interactive aerial recon feed powered by <span className="font-mono text-sky-300">models/genie-4</span> (requires paid key).
+                </p>
+                <div className="relative aspect-video w-full overflow-hidden rounded border border-slate-700 bg-slate-950">
+                  <video ref={videoRef} autoPlay playsInline className="h-full w-full object-cover" />
+                  {genieStatus !== 'live' && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-slate-950/75 text-[11px] text-slate-300">
+                      {genieStatus === 'connecting' ? 'Establishing WebRTC recon feed...' : 'Recon stream offline'}
+                    </div>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  {genieStatus !== 'live' ? (
+                    <button
+                      type="button"
+                      disabled={genieStatus === 'connecting'}
+                      onClick={startRecon}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 cursor-pointer"
+                    >
+                      <Radio className="h-3.5 w-3.5" />
+                      Launch Recon Feed
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={stopRecon}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                      End Recon Feed
+                    </button>
+                  )}
+                </div>
+                {genieErr && (
+                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                    {genieErr}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

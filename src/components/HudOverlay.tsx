@@ -1,0 +1,298 @@
+import {
+  BrainCircuit,
+  FastForward,
+  FlaskConical,
+  Globe,
+  Handshake,
+  Map as MapIcon,
+  Menu,
+  Pause,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { FACTION_DEFS } from '../game/mapData';
+import { getVictoryPoints } from '../game/rules';
+import { GameState } from '../game/types';
+
+export type ActiveDrawer = 'none' | 'research' | 'diplomacy' | 'intel';
+export type MapMode = 'canvas' | 'satellite';
+
+interface HudOverlayProps {
+  gameState: GameState;
+  muted: boolean;
+  mapMode: MapMode;
+  activeDrawer: ActiveDrawer;
+  onSetSpeed: (speed: 0 | 1 | 2 | 4) => void;
+  onToggleMute: () => void;
+  onOpenPause: () => void;
+  onRestart: () => void;
+  onToggleMapMode: (mode: MapMode) => void;
+  onToggleDrawer: (drawer: ActiveDrawer) => void;
+  onJumpToEvent: (provinceId?: string) => void;
+}
+
+export function HudOverlay({
+  gameState,
+  muted,
+  mapMode,
+  activeDrawer,
+  onSetSpeed,
+  onToggleMute,
+  onOpenPause,
+  onRestart,
+  onToggleMapMode,
+  onToggleDrawer,
+  onJumpToEvent,
+}: HudOverlayProps) {
+  const nation = gameState.nations[gameState.playerFaction];
+  const fDef = FACTION_DEFS[gameState.playerFaction];
+  const vp = getVictoryPoints(gameState, gameState.playerFaction);
+  const latestEvent = gameState.events[0];
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
+      {/* Top Perimeter Command Bar */}
+      <div className="flex flex-wrap items-start justify-between gap-2 p-2.5">
+        {/* Left: Nation, Day/Clock & Resources */}
+        <div
+          className="pointer-events-auto flex flex-wrap items-center gap-x-3.5 gap-y-1.5 rounded-lg border border-sky-200/25 px-3 py-1.5 shadow-lg"
+          style={{ backgroundColor: 'rgba(11, 24, 36, 0.9)' }}
+        >
+          <div className="flex items-center gap-2 pr-2 border-r border-slate-600/50">
+            <span
+              className="inline-block h-3.5 w-3.5 rounded-sm border border-white/50"
+              style={{ backgroundColor: fDef.color }}
+            />
+            <div className="leading-tight">
+              <div className="font-display text-sm font-bold tracking-wide text-white whitespace-nowrap">
+                {fDef.shortName} · Day {gameState.day}
+              </div>
+              <div className="font-mono-nums text-[10px] text-sky-300">
+                {String(gameState.hour).padStart(2, '0')}:00 HRS
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 text-xs tabular-nums">
+            <div className="leading-tight">
+              <span className="block text-[10px] font-medium text-slate-400">VP</span>
+              <span className="font-mono-nums font-bold text-amber-300">
+                {vp}/{gameState.vpTarget}
+              </span>
+            </div>
+            <div className="leading-tight">
+              <span className="block text-[10px] font-medium text-slate-400">Funds</span>
+              <span className="font-mono-nums font-semibold text-emerald-300">
+                {Math.floor(nation.resources.funds)}
+              </span>
+            </div>
+            <div className="leading-tight">
+              <span className="block text-[10px] font-medium text-slate-400">Supplies</span>
+              <span className="font-mono-nums font-semibold text-slate-100">
+                {Math.floor(nation.resources.supplies)}
+              </span>
+            </div>
+            <div className="leading-tight">
+              <span className="block text-[10px] font-medium text-slate-400">Fuel</span>
+              <span className="font-mono-nums font-semibold text-sky-300">
+                {Math.floor(nation.resources.fuel)}
+              </span>
+            </div>
+            <div className="hidden sm:block leading-tight">
+              <span className="block text-[10px] font-medium text-slate-400">Manpower</span>
+              <span className="font-mono-nums font-semibold text-slate-100">
+                {Math.floor(nation.resources.manpower)}
+              </span>
+            </div>
+            <div className="hidden sm:block leading-tight">
+              <span className="block text-[10px] font-medium text-slate-400">Rare</span>
+              <span className="font-mono-nums font-semibold text-amber-200">
+                {Math.floor(nation.resources.rare)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Speed, Map Switcher, Drawers & Utilities */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          {/* Speed Controls */}
+          <div
+            className="flex items-center gap-0.5 rounded-lg border border-sky-200/25 p-0.5 shadow-lg"
+            style={{ backgroundColor: 'rgba(11, 24, 36, 0.9)' }}
+            role="group"
+            aria-label="Simulation speed"
+          >
+            {([0, 1, 2, 4] as const).map((spd) => {
+              const active = gameState.speed === spd;
+              return (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSetSpeed(spd);
+                  }}
+                  aria-label={spd === 0 ? 'Pause simulation' : `Speed ${spd}x`}
+                  className={`flex h-7 items-center gap-1 rounded px-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-slate-700/60 hover:text-white'
+                  }`}
+                >
+                  {spd === 0 ? (
+                    <Pause className="h-3.5 w-3.5" />
+                  ) : spd === 4 ? (
+                    <FastForward className="h-3 w-3" />
+                  ) : null}
+                  <span>{spd === 0 ? 'Hold' : `${spd}x`}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Map Layer Switch */}
+          <div
+            className="flex items-center gap-0.5 rounded-lg border border-sky-200/25 p-0.5 shadow-lg"
+            style={{ backgroundColor: 'rgba(11, 24, 36, 0.9)' }}
+            role="group"
+            aria-label="Map layer"
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMapMode('canvas');
+              }}
+              className={`flex h-7 items-center gap-1 rounded px-2 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                mapMode === 'canvas'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-700/60 hover:text-white'
+              }`}
+            >
+              <MapIcon className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Tactical</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMapMode('satellite');
+              }}
+              className={`flex h-7 items-center gap-1 rounded px-2 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                mapMode === 'satellite'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-700/60 hover:text-white'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Google Maps</span>
+            </button>
+          </div>
+
+          {/* Utility Icon Buttons */}
+          <div
+            className="flex items-center gap-1 rounded-lg border border-sky-200/25 p-0.5 shadow-lg"
+            style={{ backgroundColor: 'rgba(11, 24, 36, 0.9)' }}
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMute();
+              }}
+              className="flex h-7 w-7 items-center justify-center rounded text-slate-300 hover:bg-slate-700/60 hover:text-white cursor-pointer"
+            >
+              {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Open pause menu"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenPause();
+              }}
+              className="flex h-7 w-7 items-center justify-center rounded text-slate-300 hover:bg-slate-700/60 hover:text-white cursor-pointer"
+            >
+              <Menu className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Restart campaign"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRestart();
+              }}
+              className="flex h-7 w-7 items-center justify-center rounded text-slate-300 hover:bg-slate-700/60 hover:text-white cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Right: Command Drawers + Latest Dispatch Line */}
+      <div className="flex items-end justify-end gap-2 p-2.5">
+        {latestEvent && (
+          <button
+            type="button"
+            onClick={() => onJumpToEvent(latestEvent.provinceId)}
+            className="pointer-events-auto hidden max-w-[340px] truncate rounded-md border border-slate-600/50 px-3 py-1.5 text-left text-xs text-slate-200 hover:border-sky-400/60 hover:text-white cursor-pointer lg:block"
+            style={{ backgroundColor: 'rgba(11, 24, 36, 0.88)' }}
+          >
+            <span className="font-mono-nums mr-1.5 text-[10px] text-sky-300">
+              D{latestEvent.day} {String(latestEvent.hour).padStart(2, '0')}h
+            </span>
+            {latestEvent.text}
+          </button>
+        )}
+
+        <div
+          className="pointer-events-auto flex items-center gap-1 rounded-lg border border-sky-200/25 p-1 shadow-lg"
+          style={{ backgroundColor: 'rgba(11, 24, 36, 0.92)' }}
+        >
+          <button
+            type="button"
+            onClick={() => onToggleDrawer('research')}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              activeDrawer === 'research'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-200 hover:bg-slate-700/70'
+            }`}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>Research</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleDrawer('diplomacy')}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              activeDrawer === 'diplomacy'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-200 hover:bg-slate-700/70'
+            }`}
+          >
+            <Handshake className="h-3.5 w-3.5" />
+            <span>Diplomacy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleDrawer('intel')}
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              activeDrawer === 'intel'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-200 hover:bg-slate-700/70'
+            }`}
+          >
+            <BrainCircuit className="h-3.5 w-3.5" />
+            <span>Intel & AI</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
