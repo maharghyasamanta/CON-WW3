@@ -12,7 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { FACTION_DEFS } from '../game/mapData';
+import { getFactionDef } from '../game/mapData';
 import { getCoalitionVictoryPoints, getNationIncomePerHour, getVictoryPoints } from '../game/rules';
 import { GameState } from '../game/types';
 
@@ -47,7 +47,7 @@ export function HudOverlay({
   onJumpToEvent,
 }: HudOverlayProps) {
   const nation = gameState.nations[gameState.playerFaction];
-  const fDef = FACTION_DEFS[gameState.playerFaction];
+  const fDef = getFactionDef(gameState.playerFaction);
   const vp = getVictoryPoints(gameState, gameState.playerFaction);
   const coalitionVp = getCoalitionVictoryPoints(gameState, gameState.playerFaction);
   const income = getNationIncomePerHour(gameState, gameState.playerFaction);

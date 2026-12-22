@@ -1,5 +1,5 @@
 import { APIProvider, AdvancedMarker, Map as GoogleMap } from '@vis.gl/react-google-maps';
-import { FACTION_DEFS, PROVINCE_DEFS } from '../game/mapData';
+import { PROVINCE_DEFS, getFactionDef } from '../game/mapData';
 import { GameState } from '../game/types';
 
 interface GoogleTheaterMapProps {
@@ -45,7 +45,7 @@ export function GoogleTheaterMap({
           {PROVINCE_DEFS.filter((p) => !p.isSea).map((prov) => {
             const pState = gameState.provinces[prov.id];
             if (!pState) return null;
-            const fDef = FACTION_DEFS[pState.owner];
+            const fDef = getFactionDef(pState.owner);
             const isSelected = gameState.selectedProvinceId === prov.id;
             const unitsHere = gameState.units.filter((u) => u.provinceId === prov.id);
             return (
@@ -88,7 +88,7 @@ export function GoogleTheaterMap({
           {gameState.units
             .filter((u) => u.toProvinceId !== null || PROVINCE_DEFS.find((p) => p.id === u.provinceId)?.isSea)
             .map((unit) => {
-              const fDef = FACTION_DEFS[unit.owner];
+              const fDef = getFactionDef(unit.owner);
               return (
                 <AdvancedMarker
                   key={unit.id}

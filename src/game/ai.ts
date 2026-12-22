@@ -1,4 +1,4 @@
-import { FACTION_DEFS, PROVINCE_MAP, TECH_NODES, UNIT_DEFS } from './mapData';
+import { NEUTRAL_FACTION_ID, PROVINCE_MAP, TECH_NODES, UNIT_DEFS, getFactionDef } from './mapData';
 import {
   canAfford,
   canRecruitUnit,
@@ -24,9 +24,9 @@ export interface AiAction {
 export function computeAiActions(state: GameState, factionId: FactionId, rng = Math.random): AiAction[] {
   const actions: AiAction[] = [];
   const nation = state.nations[factionId];
-  if (!nation || factionId === 'neutral' || factionId === state.playerFaction) return actions;
+  if (!nation || factionId === NEUTRAL_FACTION_ID || factionId === state.playerFaction) return actions;
 
-  const doctrine = FACTION_DEFS[factionId].doctrine ?? 'expansionist';
+  const doctrine = getFactionDef(factionId).doctrine ?? 'expansionist';
   const ownedProvs = Object.values(state.provinces).filter(
     (p) => p.owner === factionId && !PROVINCE_MAP[p.id]?.isSea
   );
@@ -128,7 +128,7 @@ export function computeAiActions(state: GameState, factionId: FactionId, rng = M
         if (hostileUnits.length > 0) score += 70 + nDef.vpValue;
         if (isHostile(state, factionId, nState.owner)) score += 45 + nDef.vpValue;
       } else {
-        if (nState.owner === 'neutral') score += 50 + nDef.vpValue * 1.5;
+        if (nState.owner === NEUTRAL_FACTION_ID) score += 50 + nDef.vpValue * 1.5;
         if (isHostile(state, factionId, nState.owner)) score += 40 + nDef.vpValue * 1.8 - hostileUnits.length * 8;
         if (nState.owner === factionId && nState.underAttackTimer > 0) score += 55;
       }

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { FACTION_DEFS, PROVINCE_DEFS, PROVINCE_MAP, UNIT_DEFS } from '../game/mapData';
+import { NEUTRAL_FACTION_ID, PROVINCE_DEFS, PROVINCE_MAP, UNIT_DEFS, getFactionDef } from '../game/mapData';
 import { canUnitEnter, findRoute, getRangedTargetProvinces, isHostile } from '../game/rules';
 import { FactionId, GameState, UnitEntity } from '../game/types';
 
@@ -25,7 +25,8 @@ function project(lat: number, lng: number): { x: number; y: number } {
 }
 
 function drawFlagMini(ctx: CanvasRenderingContext2D, x: number, y: number, factionId: FactionId) {
-  const def = FACTION_DEFS[factionId];
+  const def = getFactionDef(factionId);
+  const style = def.flagStyle;
   ctx.save();
   ctx.translate(x, y);
   // flagpole
@@ -35,35 +36,65 @@ function drawFlagMini(ctx: CanvasRenderingContext2D, x: number, y: number, facti
   ctx.moveTo(0, 0);
   ctx.lineTo(0, -13);
   ctx.stroke();
-  // flag cloth
+
+  // flag cloth rendered from data-driven FlagStyle
+  const w = 12;
+  const h = 8;
+  const top = -13;
   ctx.fillStyle = def.color;
-  ctx.fillRect(0.5, -13, 12, 8);
+  ctx.fillRect(0.5, top, w, h);
+
+  if (style && style.bands.length > 0) {
+    if (style.layout === 'horizontal') {
+      const bandH = h / style.bands.length;
+      style.bands.forEach((col, i) => {
+        ctx.fillStyle = col;
+        ctx.fillRect(0.5, top + i * bandH, w, bandH + 0.2);
+      });
+    } else if (style.layout === 'vertical') {
+      const bandW = w / style.bands.length;
+      style.bands.forEach((col, i) => {
+        ctx.fillStyle = col;
+        ctx.fillRect(0.5 + i * bandW, top, bandW + 0.2, h);
+      });
+    } else {
+      ctx.fillStyle = style.bands[0];
+      ctx.fillRect(0.5, top, w, h);
+    }
+
+    const eColor = style.emblemColor ?? '#f8fafc';
+    ctx.fillStyle = eColor;
+    if (style.emblem === 'dot') {
+      ctx.beginPath();
+      ctx.arc(0.5 + w / 2, top + h / 2, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (style.emblem === 'diamond') {
+      ctx.beginPath();
+      ctx.moveTo(0.5 + w / 2, top + 1.5);
+      ctx.lineTo(0.5 + w / 2 + 2.4, top + h / 2);
+      ctx.lineTo(0.5 + w / 2, top + h - 1.5);
+      ctx.lineTo(0.5 + w / 2 - 2.4, top + h / 2);
+      ctx.closePath();
+      ctx.fill();
+    } else if (style.emblem === 'bar-left') {
+      ctx.fillRect(0.5, top, 3.2, h);
+      ctx.beginPath();
+      ctx.arc(0.5 + 7.5, top + h / 2, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (style.emblem === 'crescent') {
+      ctx.beginPath();
+      ctx.arc(0.5 + w / 2, top + h / 2, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = style.bands[0];
+      ctx.beginPath();
+      ctx.arc(0.5 + w / 2 + 0.9, top + h / 2, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   ctx.strokeStyle = 'rgba(255,255,255,0.6)';
   ctx.lineWidth = 0.6;
-  ctx.strokeRect(0.5, -13, 12, 8);
-  if (factionId === 'usa') {
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0.5, -11, 12, 1.5);
-    ctx.fillRect(0.5, -8, 12, 1.5);
-    ctx.fillStyle = '#1e3a8a';
-    ctx.fillRect(0.5, -13, 5.5, 4.5);
-  } else if (factionId === 'crimson') {
-    ctx.fillStyle = '#fecaca';
-    ctx.fillRect(4.5, -10.5, 4, 3);
-  } else if (factionId === 'eurasia') {
-    ctx.fillStyle = '#fef3c7';
-    ctx.beginPath();
-    ctx.moveTo(6.5, -11.5);
-    ctx.lineTo(9, -7);
-    ctx.lineTo(4, -7);
-    ctx.closePath();
-    ctx.fill();
-  } else if (factionId === 'pacific') {
-    ctx.fillStyle = '#ccfbf1';
-    ctx.beginPath();
-    ctx.arc(6.5, -9, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  ctx.strokeRect(0.5, top, w, h);
   ctx.restore();
 }
 
@@ -78,7 +109,7 @@ function drawUnitIcon(
   stackHpPct?: number
 ) {
   const pos = project(unit.lat, unit.lng);
-  const fDef = FACTION_DEFS[unit.owner];
+  const fDef = getFactionDef(unit.owner);
 
   ctx.save();
   ctx.translate(pos.x + offsetX, pos.y + offsetY);
@@ -575,7 +606,7 @@ export function TheaterCanvas({
         if (def.isSea || def.polygon.length < 3) continue;
         const pState = st.provinces[def.id];
         if (!pState) continue;
-        const fDef = FACTION_DEFS[pState.owner];
+        const fDef = getFactionDef(pState.owner);
         const pts = def.polygon.map(([lat, lng]) => project(lat, lng));
         ctx.beginPath();
         ctx.moveTo(pts[0].x, pts[0].y);
@@ -587,7 +618,7 @@ export function TheaterCanvas({
         const isSelected = st.selectedProvinceId === def.id;
         const isHovered = hoverProvinceRef.current === def.id;
         ctx.save();
-        ctx.globalAlpha = isSelected ? 0.68 : isHovered ? 0.56 : pState.owner === 'neutral' ? 0.28 : 0.48;
+        ctx.globalAlpha = isSelected ? 0.68 : isHovered ? 0.56 : pState.owner === NEUTRAL_FACTION_ID ? 0.28 : 0.48;
         ctx.fillStyle = fDef.territoryFill;
         ctx.fill();
         ctx.restore();
@@ -720,7 +751,7 @@ export function TheaterCanvas({
         const pt = project(def.lat, def.lng);
         const pState = st.provinces[def.id];
         if (!pState) continue;
-        const fDef = FACTION_DEFS[pState.owner];
+        const fDef = getFactionDef(pState.owner);
         const isSelected = st.selectedProvinceId === def.id;
         const isHovered = hoverProvinceRef.current === def.id;
 
@@ -753,7 +784,7 @@ export function TheaterCanvas({
 
         // Capture progress ring
         if (pState.captureProgress > 0 && pState.capturingBy) {
-          ctx.strokeStyle = FACTION_DEFS[pState.capturingBy].accentColor;
+          ctx.strokeStyle = getFactionDef(pState.capturingBy).accentColor;
           ctx.lineWidth = 3.2;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 16, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * pState.captureProgress) / 100);

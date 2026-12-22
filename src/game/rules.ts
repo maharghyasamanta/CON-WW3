@@ -1,10 +1,11 @@
 import {
   BUILDING_DEFS,
-  FACTION_DEFS,
+  NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
   PROVINCE_MAP,
   TECH_NODES,
   UNIT_DEFS,
+  getFactionDef,
 } from './mapData';
 import {
   BuildingType,
@@ -272,7 +273,7 @@ export function computeAttackDamage(
 
 export function isHostile(state: GameState, a: FactionId, b: FactionId): boolean {
   if (a === b) return false;
-  if (a === 'neutral' || b === 'neutral') return false;
+  if (a === NEUTRAL_FACTION_ID || b === NEUTRAL_FACTION_ID) return false;
   return state.nations[a]?.diplomacy[b] === 'war' || state.nations[b]?.diplomacy[a] === 'war';
 }
 
@@ -282,7 +283,7 @@ export function canCaptureProvince(unit: UnitEntity, pState: ProvinceState, stat
   if (pState.owner === unit.owner) return false;
   const uDef = UNIT_DEFS[unit.type];
   if (uDef.domain !== 'land') return false; // only land units occupy provinces!
-  if (pState.owner === 'neutral') return true;
+  if (pState.owner === NEUTRAL_FACTION_ID) return true;
   return isHostile(state, unit.owner, pState.owner);
 }
 
@@ -330,7 +331,7 @@ export function findBestCombatTarget(unit: UnitEntity, state: GameState): UnitEn
 }
 
 export function getDominantFactionLabel(factionId: FactionId): string {
-  return FACTION_DEFS[factionId]?.name ?? factionId;
+  return getFactionDef(factionId).name;
 }
 
 export function evaluateGameOutcome(state: GameState): 'victory' | 'defeat' | null {

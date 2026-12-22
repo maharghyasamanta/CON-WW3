@@ -1,7 +1,10 @@
 import { computeAiActions } from './ai';
 import {
+  ALL_FACTION_IDS,
   BUILDING_DEFS,
-  FACTION_DEFS,
+  DEFAULT_PLAYER_FACTION,
+  INITIAL_RELATIONS,
+  NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
   PROVINCE_DEFS,
   PROVINCE_MAP,
@@ -9,6 +12,7 @@ import {
   TECH_NODES,
   UNIT_DEFS,
   VP_TARGET,
+  getFactionDef,
 } from './mapData';
 import {
   canAfford,
@@ -105,7 +109,7 @@ function spawnUnit(
     provinceId,
     lat: (prov?.lat ?? 0) + jitterLat,
     lng: (prov?.lng ?? 0) + jitterLng,
-    heading: owner === 'usa' ? -0.15 : 3.0,
+    heading: owner === DEFAULT_PLAYER_FACTION ? -0.15 : 2.95,
     hp: maxHp,
     maxHp,
     path: [],
@@ -124,11 +128,14 @@ function spawnUnit(
 }
 
 export function createInitialGameState(
-  playerFaction: FactionId = 'usa',
+  playerFaction: FactionId = DEFAULT_PLAYER_FACTION,
   commanderName = 'Commander'
 ): GameState {
+  const safePlayerFaction = PLAYABLE_FACTIONS.includes(playerFaction)
+    ? playerFaction
+    : DEFAULT_PLAYER_FACTION;
   const nations = {} as Record<FactionId, NationState>;
-  const allFactions: FactionId[] = [...PLAYABLE_FACTIONS, 'neutral'];
+  const allFactions: FactionId[] = [...ALL_FACTION_IDS];
 
   for (const f of allFactions) {
     const relations = {} as Record<FactionId, number>;
@@ -137,35 +144,29 @@ export function createInitialGameState(
       if (f === other) {
         relations[other] = 100;
         diplomacy[other] = 'coalition';
-      } else if (f === 'neutral' || other === 'neutral') {
+      } else if (f === NEUTRAL_FACTION_ID || other === NEUTRAL_FACTION_ID) {
         relations[other] = 0;
         diplomacy[other] = 'peace';
-      } else if ((f === 'usa' && other === 'crimson') || (f === 'crimson' && other === 'usa')) {
-        relations[other] = -75;
-        diplomacy[other] = 'war';
-      } else if ((f === 'eurasia' && other === 'pacific') || (f === 'pacific' && other === 'eurasia')) {
-        relations[other] = -40;
-        diplomacy[other] = 'peace';
-      } else if (
-        (f === playerFaction && other !== playerFaction) ||
-        (other === playerFaction && f !== playerFaction)
-      ) {
-        relations[other] = -25;
+      } else if (f === safePlayerFaction || other === safePlayerFaction) {
+        relations[other] = -15;
         diplomacy[other] = 'peace';
       } else {
-        relations[other] = -10;
+        relations[other] = -5;
         diplomacy[other] = 'peace';
       }
     }
 
+    const tier = getFactionDef(f).initialForceTier ?? 'regional';
+    const isPlayer = f === safePlayerFaction;
+    const baseFunds = tier === 'major' ? 620 : tier === 'regional' ? 500 : 440;
     nations[f] = {
       id: f,
       resources: {
-        funds: f === playerFaction ? 680 : 560,
-        supplies: f === playerFaction ? 360 : 300,
-        fuel: f === playerFaction ? 280 : 230,
-        manpower: f === playerFaction ? 220 : 190,
-        rare: f === playerFaction ? 130 : 100,
+        funds: isPlayer ? baseFunds + 120 : baseFunds,
+        supplies: isPlayer ? 360 : tier === 'major' ? 310 : 250,
+        fuel: isPlayer ? 280 : tier === 'major' ? 240 : 190,
+        manpower: isPlayer ? 220 : tier === 'major' ? 190 : 150,
+        rare: isPlayer ? 130 : tier === 'major' ? 105 : 80,
       },
       tech: {
         unlocked: [],
@@ -182,19 +183,32 @@ export function createInitialGameState(
     };
   }
 
-  // Ensure the player starts in an immediate active flashpoint border war
+  // Apply data-driven initial diplomatic posture
+  for (const rel of INITIAL_RELATIONS) {
+    if (!nations[rel.a] || !nations[rel.b]) continue;
+    nations[rel.a].relations[rel.b] = rel.relation;
+    nations[rel.b].relations[rel.a] = rel.relation;
+    nations[rel.a].diplomacy[rel.b] = rel.status;
+    nations[rel.b].diplomacy[rel.a] = rel.status;
+  }
+
+  // Ensure the player starts in an active flashpoint border war
+  const playerDef = getFactionDef(safePlayerFaction);
+  const existingWar = PLAYABLE_FACTIONS.find(
+    (fid) => fid !== safePlayerFaction && nations[safePlayerFaction].diplomacy[fid] === 'war'
+  );
   const defaultEnemy: FactionId =
-    playerFaction === 'usa'
-      ? 'crimson'
-      : playerFaction === 'crimson'
-        ? 'usa'
-        : playerFaction === 'eurasia'
-          ? 'usa'
-          : 'eurasia';
-  nations[playerFaction].diplomacy[defaultEnemy] = 'war';
-  nations[playerFaction].relations[defaultEnemy] = -80;
-  nations[defaultEnemy].diplomacy[playerFaction] = 'war';
-  nations[defaultEnemy].relations[playerFaction] = -80;
+    existingWar ??
+    (playerDef.defaultRival && nations[playerDef.defaultRival] && playerDef.defaultRival !== safePlayerFaction
+      ? playerDef.defaultRival
+      : PLAYABLE_FACTIONS.find((fid) => fid !== safePlayerFaction) ?? safePlayerFaction);
+
+  if (defaultEnemy !== safePlayerFaction && nations[defaultEnemy]) {
+    nations[safePlayerFaction].diplomacy[defaultEnemy] = 'war';
+    nations[safePlayerFaction].relations[defaultEnemy] = -80;
+    nations[defaultEnemy].diplomacy[safePlayerFaction] = 'war';
+    nations[defaultEnemy].relations[safePlayerFaction] = -80;
+  }
 
   const provinces: Record<string, ProvinceState> = {};
   for (const def of PROVINCE_DEFS) {
@@ -219,7 +233,7 @@ export function createInitialGameState(
   const state: GameState = {
     phase: 'title',
     commanderName: commanderName.trim() || 'Commander',
-    playerFaction,
+    playerFaction: safePlayerFaction,
     simTimeSec: 0,
     day: 1,
     hour: 6,
@@ -230,69 +244,68 @@ export function createInitialGameState(
     units: [],
     effects: [],
     events: [],
-    selectedProvinceId: FACTION_DEFS[playerFaction].capitalId,
+    selectedProvinceId: playerDef.capitalId || (PROVINCE_DEFS.find((p) => p.initialOwner === safePlayerFaction)?.id ?? null),
     selectedUnitId: null,
     trauma: 0,
     endSnapshot: null,
     nextEntitySeq: 1,
   };
 
-  // Seed starting global forces inspired by WW3 flashpoints
-  // Atlantic Coalition (USA)
-  spawnUnit(state, 'usa', 'tank', 'us_east');
-  spawnUnit(state, 'usa', 'fighter', 'us_east');
-  spawnUnit(state, 'usa', 'artillery', 'us_central');
-  spawnUnit(state, 'usa', 'infantry', 'us_west');
-  spawnUnit(state, 'usa', 'infantry', 'us_central');
-  spawnUnit(state, 'usa', 'bomber', 'us_east');
-  spawnUnit(state, 'usa', 'cruiser', 'north_atlantic');
-  spawnUnit(state, 'usa', 'submarine', 'north_atlantic');
-  spawnUnit(state, 'usa', 'submarine', 'mid_pacific');
-  spawnUnit(state, 'usa', 'infantry', 'uk');
+  // Seed starting forces dynamically for every country in PLAYABLE_FACTIONS
+  for (const fid of PLAYABLE_FACTIONS) {
+    const fDef = getFactionDef(fid);
+    const owned = PROVINCE_DEFS.filter((p) => p.initialOwner === fid && !p.isSea);
+    if (owned.length === 0) continue;
+    const capId = owned.some((p) => p.id === fDef.capitalId) ? fDef.capitalId : owned[0].id;
+    const capDef = PROVINCE_MAP[capId];
+    const tier = fDef.initialForceTier ?? 'regional';
 
-  // Crimson Directorate
-  spawnUnit(state, 'crimson', 'tank', 'mexico');
-  spawnUnit(state, 'crimson', 'infantry', 'mexico');
-  spawnUnit(state, 'crimson', 'artillery', 'colombia');
-  spawnUnit(state, 'crimson', 'infantry', 'colombia');
-  spawnUnit(state, 'crimson', 'tank', 'brazil');
-  spawnUnit(state, 'crimson', 'bomber', 'brazil');
-  spawnUnit(state, 'crimson', 'cruiser', 'south_atlantic');
+    spawnUnit(state, fid, 'infantry', capId);
+    if (tier === 'major') {
+      spawnUnit(state, fid, 'tank', capId);
+      spawnUnit(state, fid, 'artillery', capId);
+      spawnUnit(state, fid, 'fighter', capId);
+      for (const extra of owned.filter((p) => p.id !== capId)) {
+        spawnUnit(state, fid, 'infantry', extra.id);
+        spawnUnit(state, fid, 'tank', extra.id);
+      }
+      if (capDef?.isCoastal && capDef.seaNeighbors && capDef.seaNeighbors.length > 0) {
+        spawnUnit(state, fid, 'cruiser', capDef.seaNeighbors[0]);
+      }
+    } else if (tier === 'regional') {
+      spawnUnit(state, fid, 'tank', capId);
+      spawnUnit(state, fid, 'artillery', capId);
+      spawnUnit(state, fid, 'fighter', capId);
+    } else {
+      spawnUnit(state, fid, 'infantry', capId);
+      if (capDef?.isCoastal && capDef.seaNeighbors && capDef.seaNeighbors.length > 0) {
+        spawnUnit(state, fid, 'submarine', capDef.seaNeighbors[0]);
+      }
+    }
+  }
 
-  // Eurasian Pact
-  spawnUnit(state, 'eurasia', 'tank', 'moscow');
-  spawnUnit(state, 'eurasia', 'fighter', 'moscow');
-  spawnUnit(state, 'eurasia', 'artillery', 'poland');
-  spawnUnit(state, 'eurasia', 'infantry', 'poland');
-  spawnUnit(state, 'eurasia', 'tank', 'ukraine');
-  spawnUnit(state, 'eurasia', 'bomber', 'moscow');
-  spawnUnit(state, 'eurasia', 'infantry', 'iran');
-
-  // Pacific Accord
-  spawnUnit(state, 'pacific', 'infantry', 'china_east');
-  spawnUnit(state, 'pacific', 'fighter', 'china_east');
-  spawnUnit(state, 'pacific', 'tank', 'china_west');
-  spawnUnit(state, 'pacific', 'artillery', 'china_west');
-  spawnUnit(state, 'pacific', 'bomber', 'china_east');
-  spawnUnit(state, 'pacific', 'cruiser', 'philippine_sea');
-  spawnUnit(state, 'pacific', 'submarine', 'philippine_sea');
-  spawnUnit(state, 'pacific', 'infantry', 'japan');
-
-  // Give player starting cruiser an ambient sonar ping
-  pushEffect(state, {
-    kind: 'sonar',
-    lat: PROVINCE_MAP.north_atlantic.lat,
-    lng: PROVINCE_MAP.north_atlantic.lng,
-    life: 2.2,
-    radius: 32,
-    color: '#38bdf8',
-  });
+  // Give player starting capital / sea zone an ambient radar ping
+  const playerCapDef = state.selectedProvinceId ? PROVINCE_MAP[state.selectedProvinceId] : undefined;
+  const pingTarget =
+    playerCapDef?.seaNeighbors && playerCapDef.seaNeighbors.length > 0
+      ? PROVINCE_MAP[playerCapDef.seaNeighbors[0]]
+      : playerCapDef;
+  if (pingTarget) {
+    pushEffect(state, {
+      kind: 'sonar',
+      lat: pingTarget.lat,
+      lng: pingTarget.lng,
+      life: 2.2,
+      radius: 32,
+      color: playerDef.accentColor,
+    });
+  }
 
   pushEvent(
     state,
-    `Global alert: ${FACTION_DEFS[playerFaction].name} forces mobilized against ${FACTION_DEFS[defaultEnemy].name}.`,
+    `Theater alert: ${playerDef.name} forces mobilized against ${getFactionDef(defaultEnemy).name}.`,
     'alert',
-    FACTION_DEFS[playerFaction].capitalId
+    state.selectedProvinceId ?? undefined
   );
 
   return state;
@@ -478,19 +491,19 @@ export function setDiplomacy(
   if (status === 'war') {
     aNat.relations[target] = -90;
     tNat.relations[actor] = -90;
-    pushEvent(state, `${FACTION_DEFS[actor].name} declared WAR on ${FACTION_DEFS[target].name}!`, 'diplomacy');
+    pushEvent(state, `${getFactionDef(actor).name} declared WAR on ${getFactionDef(target).name}!`, 'diplomacy');
   } else if (status === 'peace') {
     aNat.relations[target] = Math.max(aNat.relations[target], 0);
     tNat.relations[actor] = Math.max(tNat.relations[actor], 0);
-    pushEvent(state, `Ceasefire signed with ${FACTION_DEFS[target].name}.`, 'diplomacy');
+    pushEvent(state, `Ceasefire signed with ${getFactionDef(target).name}.`, 'diplomacy');
   } else if (status === 'pact') {
     aNat.relations[target] = Math.max(aNat.relations[target], 25);
     tNat.relations[actor] = Math.max(tNat.relations[actor], 25);
-    pushEvent(state, `Non-aggression pact sealed with ${FACTION_DEFS[target].name}.`, 'diplomacy');
+    pushEvent(state, `Non-aggression pact sealed with ${getFactionDef(target).name}.`, 'diplomacy');
   } else if (status === 'coalition') {
     aNat.relations[target] = 85;
     tNat.relations[actor] = 85;
-    pushEvent(state, `${FACTION_DEFS[target].name} joined your Coalition!`, 'diplomacy');
+    pushEvent(state, `${getFactionDef(target).name} joined your Coalition!`, 'diplomacy');
   }
   return { ok: true, message: `Status set to ${status.toUpperCase()}` };
 }
@@ -512,7 +525,7 @@ export function sendTribute(
   tNat.resources.funds += 120;
   aNat.relations[target] = Math.min(100, aNat.relations[target] + 24);
   tNat.relations[actor] = Math.min(100, tNat.relations[actor] + 24);
-  pushEvent(state, `Sent diplomatic aid to ${FACTION_DEFS[target].name} (+24 relations).`, 'diplomacy');
+  pushEvent(state, `Sent diplomatic aid to ${getFactionDef(target).name} (+24 relations).`, 'diplomacy');
   return { ok: true, message: 'Relations improved (+24)' };
 }
 
@@ -543,7 +556,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
   // 1. Resource income every game hour tick
   if (newHourIndex > prevHourIndex) {
     for (const pState of Object.values(state.provinces)) {
-      if (pState.owner === 'neutral') continue;
+      if (pState.owner === NEUTRAL_FACTION_ID) continue;
       const def = PROVINCE_MAP[pState.id];
       if (!def || def.isSea) continue;
       const nation = state.nations[pState.owner];
@@ -641,6 +654,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
   // 4. Unit movement & combat
   let playedCombatSound = false;
   for (const unit of state.units) {
+    if (unit.hp <= 0) continue;
     unit.hitFlash = Math.max(0, unit.hitFlash - dt * 5);
     unit.attackCooldown = Math.max(0, unit.attackCooldown - simDt);
     unit.smokeTimer -= simDt;
@@ -759,7 +773,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           if (unit.owner === state.playerFaction || target.owner === state.playerFaction) {
             pushEvent(
               state,
-              `${FACTION_DEFS[unit.owner].shortName} ${UNIT_DEFS[unit.type].shortName} destroyed ${FACTION_DEFS[target.owner].shortName} ${UNIT_DEFS[target.type].shortName} at ${PROVINCE_MAP[target.provinceId]?.name ?? ''}.`,
+              `${getFactionDef(unit.owner).shortName} ${UNIT_DEFS[unit.type].shortName} destroyed ${getFactionDef(target.owner).shortName} ${UNIT_DEFS[target.type].shortName} at ${PROVINCE_MAP[target.provinceId]?.name ?? ''}.`,
               'combat',
               target.provinceId
             );
@@ -790,7 +804,12 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
       (u) => u.provinceId === pState.id && !u.toProvinceId && canCaptureProvince(u, pState, state)
     );
     const defenders = state.units.filter(
-      (u) => u.provinceId === pState.id && u.owner === pState.owner
+      (u) =>
+        u.hp > 0 &&
+        u.provinceId === pState.id &&
+        !u.toProvinceId &&
+        u.owner === pState.owner &&
+        UNIT_DEFS[u.type].domain === 'land'
     );
 
     if (occupiers.length > 0 && defenders.length === 0) {
@@ -816,12 +835,12 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           lng: def.lng,
           life: 1.4,
           radius: 34,
-          color: FACTION_DEFS[capOwner].accentColor,
+          color: getFactionDef(capOwner).accentColor,
         });
 
         pushEvent(
           state,
-          `${FACTION_DEFS[capOwner].name} captured ${def.name} (${def.vpValue} VP)!`,
+          `${getFactionDef(capOwner).name} captured ${def.name} (${def.vpValue} VP)!`,
           'capture',
           def.id
         );
@@ -874,7 +893,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
       unitsDestroyed: state.nations[state.playerFaction].unitsDestroyed,
       techsUnlocked: state.nations[state.playerFaction].tech.unlocked.length,
       commanderName: state.commanderName,
-      factionName: FACTION_DEFS[state.playerFaction].name,
+      factionName: getFactionDef(state.playerFaction).name,
     };
     hooks.onVictory?.();
   }

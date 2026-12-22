@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Play, RotateCcw } from 'lucide-react';
-import { FACTION_DEFS, PLAYABLE_FACTIONS } from '../game/mapData';
+import { PLAYABLE_FACTIONS, getFactionDef } from '../game/mapData';
 import { FactionId } from '../game/types';
 
 const TITLE_KEY_ART = '/src/assets/images/title_key_art_1797933769461.jpg';
@@ -61,7 +61,7 @@ export function TitleScreen({
       {/* Center Command Emblem & Launch Panel */}
       <main className="relative z-10 flex h-full w-full flex-col items-center justify-center px-4 pb-12 pt-6">
         <div
-          className="relative flex w-full max-w-[420px] flex-col items-center rounded-xl border border-sky-200/35 px-7 pb-6 pt-28 shadow-2xl"
+          className="relative flex w-full max-w-[480px] flex-col items-center rounded-xl border border-sky-200/35 px-6 pb-5 pt-24 shadow-2xl"
           style={{
             background: 'linear-gradient(180deg, rgba(22, 46, 66, 0.94) 0%, rgba(13, 28, 42, 0.97) 100%)',
             boxShadow: '0 24px 64px rgba(0,0,0,0.65), 0 0 0 1px rgba(125,211,252,0.18)',
@@ -155,9 +155,13 @@ export function TitleScreen({
               <div className="mb-1.5 text-center font-display text-xs font-semibold tracking-wider text-slate-300">
                 Select Nation Command
               </div>
-              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Select Nation Command">
+              <div
+                className="grid max-h-[168px] grid-cols-2 gap-1.5 overflow-y-auto theater-scroll pr-1 sm:grid-cols-3"
+                role="radiogroup"
+                aria-label="Select Nation Command"
+              >
                 {PLAYABLE_FACTIONS.map((fid) => {
-                  const def = FACTION_DEFS[fid];
+                  const def = getFactionDef(fid);
                   const active = fid === selectedFaction;
                   return (
                     <button
@@ -166,14 +170,14 @@ export function TitleScreen({
                       role="radio"
                       aria-checked={active}
                       onClick={() => onFactionChange(fid)}
-                      className={`flex items-center gap-2 rounded-md border px-2.5 py-2 text-left text-xs font-semibold transition-colors whitespace-nowrap ${
+                      className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                         active
                           ? 'border-sky-300 bg-sky-500/25 text-white'
                           : 'border-slate-500/40 bg-slate-900/50 text-slate-300 hover:border-slate-400/70 hover:text-white'
                       }`}
                     >
                       <span
-                        className="inline-block h-3 w-3 shrink-0 rounded-sm border border-white/40"
+                        className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
                         style={{ backgroundColor: def.color }}
                       />
                       <span className="truncate">{def.name}</span>
@@ -182,7 +186,7 @@ export function TitleScreen({
                 })}
               </div>
               <p className="mt-2 text-center text-xs leading-snug text-slate-300/90">
-                {FACTION_DEFS[selectedFaction].description}
+                {getFactionDef(selectedFaction).description}
               </p>
             </div>
 

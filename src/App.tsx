@@ -14,7 +14,7 @@ import {
   startResearch,
   stepSimulation,
 } from './game/engine';
-import { PROVINCE_MAP } from './game/mapData';
+import { DEFAULT_PLAYER_FACTION, PROVINCE_MAP } from './game/mapData';
 import { BuildingType, DiplomaticStatus, FactionId, GameState, UnitType } from './game/types';
 import { CommandDrawers } from './components/CommandDrawers';
 import { GameModals } from './components/GameModals';
@@ -31,7 +31,7 @@ function checkAutostart(): boolean {
 
 export default function App() {
   const [commanderName, setCommanderName] = useState('Commander');
-  const [selectedFaction, setSelectedFaction] = useState<FactionId>('usa');
+  const [selectedFaction, setSelectedFaction] = useState<FactionId>(DEFAULT_PLAYER_FACTION);
   const [hasSavedGame, setHasSavedGame] = useState(() => loadCampaign() !== null);
   const [muted, setMuted] = useState(false);
   const [mapMode, setMapMode] = useState<MapMode>('canvas');
@@ -44,7 +44,7 @@ export default function App() {
 
   const stateRef = useRef<GameState>(
     (() => {
-      const s = createInitialGameState('usa', 'Commander');
+      const s = createInitialGameState(DEFAULT_PLAYER_FACTION, 'Commander');
       if (checkAutostart()) {
         s.phase = 'playing';
       }
@@ -126,8 +126,9 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [syncUi]);
 
-  const startNewCampaign = useCallback(() => {
-    const fresh = createInitialGameState(selectedFaction, commanderName);
+  const startNewCampaign = useCallback((overrideFaction?: FactionId) => {
+    const factionToStart = overrideFaction ?? selectedFaction;
+    const fresh = createInitialGameState(factionToStart, commanderName);
     fresh.phase = 'playing';
     stateRef.current = fresh;
     document.body.dataset.state = 'playing';
@@ -390,7 +391,7 @@ export default function App() {
               document.body.dataset.state = 'paused';
               syncUi();
             }}
-            onRestart={startNewCampaign}
+            onRestart={() => startNewCampaign(stateRef.current.playerFaction)}
             onToggleMapMode={setMapMode}
             onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? 'none' : d))}
             onJumpToEvent={handleFocusProvince}
@@ -442,7 +443,7 @@ export default function App() {
               document.body.dataset.state = 'playing';
               syncUi();
             }}
-            onRestart={startNewCampaign}
+            onRestart={() => startNewCampaign(stateRef.current.playerFaction)}
             onReturnTitle={() => {
               stateRef.current.phase = 'title';
               document.body.dataset.state = 'title';

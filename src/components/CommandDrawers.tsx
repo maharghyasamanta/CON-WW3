@@ -14,11 +14,12 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  FACTION_DEFS,
   INTEL_CORPUS,
+  NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
   PROVINCE_MAP,
   TECH_NODES,
+  getFactionDef,
 } from '../game/mapData';
 import { getGlobalRankings, getVictoryPoints } from '../game/rules';
 import { startGenieWorld, GenieWorldHandle } from '../game/genieClient';
@@ -102,10 +103,12 @@ export function CommandDrawers({
       .filter((p) => p.owner === gameState.playerFaction)
       .map((p) => PROVINCE_MAP[p.id]?.name);
     const myUnits = gameState.units.filter((u) => u.owner === gameState.playerFaction);
-    const enemyUnits = gameState.units.filter((u) => u.owner !== gameState.playerFaction && u.owner !== 'neutral');
+    const enemyUnits = gameState.units.filter(
+      (u) => u.owner !== gameState.playerFaction && u.owner !== NEUTRAL_FACTION_ID
+    );
     return {
       day: gameState.day,
-      faction: FACTION_DEFS[gameState.playerFaction].name,
+      faction: getFactionDef(gameState.playerFaction).name,
       vp: getVictoryPoints(gameState, gameState.playerFaction),
       vpTarget: gameState.vpTarget,
       resources: {
@@ -119,7 +122,7 @@ export function CommandDrawers({
       rivalUnits: enemyUnits.length,
       wars: Object.entries(nation.diplomacy)
         .filter(([, st]) => st === 'war')
-        .map(([fid]) => FACTION_DEFS[fid as FactionId]?.name),
+        .map(([fid]) => getFactionDef(fid).name),
       unlockedTechs: nation.tech.unlocked,
     };
   };
@@ -344,7 +347,7 @@ export function CommandDrawers({
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
                     {getGlobalRankings(gameState).map((row, idx) => {
-                      const fDef = FACTION_DEFS[row.factionId];
+                      const fDef = getFactionDef(row.factionId);
                       const isPlayer = row.factionId === gameState.playerFaction;
                       return (
                         <tr
@@ -519,7 +522,7 @@ export function CommandDrawers({
         {activeDrawer === 'diplomacy' && (
           <div className="space-y-3">
             {PLAYABLE_FACTIONS.filter((fid) => fid !== gameState.playerFaction).map((fid) => {
-              const fDef = FACTION_DEFS[fid];
+              const fDef = getFactionDef(fid);
               const status = nation.diplomacy[fid];
               const rel = nation.relations[fid];
               const vp = getVictoryPoints(gameState, fid);

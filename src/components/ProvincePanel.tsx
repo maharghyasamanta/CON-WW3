@@ -1,10 +1,10 @@
 import { Crosshair, Shield, X } from 'lucide-react';
 import {
   BUILDING_DEFS,
-  FACTION_DEFS,
   PROVINCE_MAP,
   UNIT_DEFS,
   UNIT_LIST,
+  getFactionDef,
 } from '../game/mapData';
 import {
   canAfford,
@@ -49,7 +49,7 @@ export function ProvincePanel({
   const pState = gameState.provinces[provId];
   if (!def || !pState) return null;
 
-  const fDef = FACTION_DEFS[pState.owner];
+  const fDef = getFactionDef(pState.owner);
   const playerNation = gameState.nations[gameState.playerFaction];
   const isOwned = pState.owner === gameState.playerFaction;
   const unitsHere = gameState.units.filter((u) => u.provinceId === provId);
@@ -86,7 +86,7 @@ export function ProvincePanel({
             </h2>
           </div>
           <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-300">
-            <span>{selectedUnit ? FACTION_DEFS[selectedUnit.owner].name : def.countryLabel}</span>
+            <span>{selectedUnit ? getFactionDef(selectedUnit.owner).name : def.countryLabel}</span>
             <span aria-hidden="true">·</span>
             <span>{def.isSea ? 'Sea Zone' : `${def.vpValue} VP`}</span>
             {def.isCoastal && !def.isSea && (
@@ -183,7 +183,7 @@ export function ProvincePanel({
               >
                 <span
                   className="inline-block h-2 w-2 rounded-full"
-                  style={{ backgroundColor: FACTION_DEFS[u.owner].color }}
+                  style={{ backgroundColor: getFactionDef(u.owner).color }}
                 />
                 <span>{UNIT_DEFS[u.type].shortName}</span>
                 <span className="font-mono-nums text-[10px] text-slate-400">

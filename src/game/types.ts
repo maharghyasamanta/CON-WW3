@@ -1,6 +1,6 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
-export type FactionId = 'usa' | 'crimson' | 'eurasia' | 'pacific' | 'neutral';
+export type FactionId = string;
 
 export type UnitType = 'infantry' | 'tank' | 'artillery' | 'fighter' | 'bomber' | 'cruiser' | 'submarine';
 
@@ -22,17 +22,28 @@ export interface Resources {
   rare: number;
 }
 
+export interface FlagStyle {
+  layout: 'horizontal' | 'vertical' | 'solid';
+  bands: string[];
+  emblem?: 'dot' | 'crescent' | 'diamond' | 'bar-left' | 'none';
+  emblemColor?: string;
+}
+
 export interface FactionDef {
   id: FactionId;
   name: string;
   shortName: string;
+  iso3?: string;
   color: string;
   territoryFill: string;
   borderColor: string;
   accentColor: string;
   flagCode: string;
+  flagStyle?: FlagStyle;
   capitalId: string;
   doctrine?: AiDoctrine;
+  defaultRival?: FactionId;
+  initialForceTier?: 'major' | 'regional' | 'island';
   description: string;
 }
 
