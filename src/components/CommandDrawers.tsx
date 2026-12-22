@@ -39,7 +39,9 @@ import {
   areCoalitionAllies,
   getCoalitionVictoryPoints,
   getGlobalRankings,
+  getTeamUpRemainingSec,
   getVictoryPoints,
+  isTeamUpActive,
 } from '../game/rules';
 import {
   DiplomaticStatus,
@@ -365,11 +367,21 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
         {/* DIPLOMACY */}
         {activeDrawer === 'diplomacy' && (
           <div className="space-y-2.5">
+            {isTeamUpActive(gameState) && (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900">
+                <Shield className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>
+                  <span className="font-bold">Team-Up Truce ({getTeamUpRemainingSec(gameState)}s left):</span>{' '}
+                  War is locked. Use this time to send aid, sign pacts, and form coalitions.
+                </span>
+              </div>
+            )}
             {PLAYABLE_FACTIONS.filter((fid) => fid !== gameState.playerFaction).map((fid) => {
               const fDef = getFactionDef(fid);
               const status = nation.diplomacy[fid];
               const rel = nation.relations[fid];
               const vp = getVictoryPoints(gameState, fid);
+              const truceLocked = isTeamUpActive(gameState);
 
               return (
                 <div
@@ -405,10 +417,12 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                     {status !== 'war' && (
                       <button
                         type="button"
+                        disabled={truceLocked}
+                        title={truceLocked ? `Locked during Team-Up Truce (${getTeamUpRemainingSec(gameState)}s left)` : undefined}
                         onClick={() => onSetDiplomacy(fid, 'war')}
-                        className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer"
+                        className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed cursor-pointer"
                       >
-                        Declare War
+                        {truceLocked ? 'War Locked' : 'Declare War'}
                       </button>
                     )}
                     {status === 'war' && (
@@ -481,6 +495,11 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                 <p className="text-[11px] text-emerald-900">
                   Coalition mutual defense: partners cannot attack each other, automatically declare war on anyone attacking an ally, send armies to reinforce allies under attack, share radar visibility, and heal at 50% hospital rate in allied cities.
                 </p>
+                {isTeamUpActive(gameState) && (
+                  <p className="rounded-lg bg-emerald-100 px-2 py-1 text-[10.5px] font-semibold text-emerald-900">
+                    Team-Up Truce active ({getTeamUpRemainingSec(gameState)}s left) — ideal window to recruit allies before hostilities begin.
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">

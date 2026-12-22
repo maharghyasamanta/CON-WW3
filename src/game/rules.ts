@@ -745,6 +745,7 @@ export function getRangedTargetProvinces(unit: UnitEntity): string[] {
 }
 
 export function findBestCombatTarget(unit: UnitEntity, state: GameState): UnitEntity | null {
+  if (isTeamUpActive(state)) return null;
   const local = state.units.find(
     (other) =>
       other.id !== unit.id &&

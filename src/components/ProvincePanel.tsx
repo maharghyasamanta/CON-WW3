@@ -33,6 +33,8 @@ import {
   getProvinceDistanceHops,
   getProvinceHealingPerDay,
   getProvinceIncomePerHour,
+  getTeamUpRemainingSec,
+  isTeamUpActive,
 } from '../game/rules';
 import { BuildingType, GameState, MissileKind, UnitType } from '../game/types';
 
@@ -573,6 +575,7 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
               <button
                 type="button"
                 disabled={
+                  isTeamUpActive(gameState) ||
                   !missileTarget ||
                   !canAfford(playerNation.resources, selectedMissileDef.cost) ||
                   Boolean(
@@ -580,16 +583,22 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
                       !playerNation.tech.unlocked.includes(selectedMissileDef.requiresTech)
                   )
                 }
+                title={
+                  isTeamUpActive(gameState)
+                    ? `Missiles locked during Team-Up Truce (${getTeamUpRemainingSec(gameState)}s left)`
+                    : undefined
+                }
                 onClick={() => missileTarget && onLaunchMissile(pDef.id, missileTarget, missileKind)}
                 className="whitespace-nowrap inline-flex items-center gap-1 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
               >
                 <Crosshair className="h-3.5 w-3.5" />
-                Launch
+                {isTeamUpActive(gameState) ? 'Truce' : 'Launch'}
               </button>
             </div>
             <div className="font-mono-nums text-[10px] text-slate-500">
-              Cost: ${selectedMissileDef.cost.money ?? 0} · {selectedMissileDef.cost.supplies ?? 0}S ·{' '}
-              {selectedMissileDef.cost.electronics ?? 0}E · {selectedMissileDef.cost.rare ?? 0}R
+              {isTeamUpActive(gameState)
+                ? `Team-Up Truce (${getTeamUpRemainingSec(gameState)}s left) — missile strikes locked.`
+                : `Cost: $${selectedMissileDef.cost.money ?? 0} · ${selectedMissileDef.cost.supplies ?? 0}S · ${selectedMissileDef.cost.electronics ?? 0}E · ${selectedMissileDef.cost.rare ?? 0}R`}
             </div>
           </div>
         ) : null}

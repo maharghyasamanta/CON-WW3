@@ -16,6 +16,7 @@ import {
   PROVINCE_MAP,
   SECONDS_PER_GAME_HOUR,
   SPY_MISSION_DEFS,
+  TEAM_UP_DURATION_SEC,
   TECH_MAP,
   UNIT_DEFS,
   VP_TARGET,
@@ -52,9 +53,11 @@ import {
   getProvinceIncomePerHour,
   getSpectatorStandings,
   getSpectatorWinner,
+  getTeamUpRemainingSec,
   getTechModifiers,
   getVictoryPoints,
   isHostile,
+  isTeamUpActive,
 } from './rules';
 import {
   BotStrategyId,
@@ -301,6 +304,9 @@ export function triggerCoalitionMutualDefense(
   defenderId: FactionId,
   hooks?: SimEventHooks
 ): FactionId[] {
+  if (isTeamUpActive(state)) {
+    return [];
+  }
   if (
     attackerId === defenderId ||
     attackerId === NEUTRAL_FACTION_ID ||
@@ -465,26 +471,13 @@ export function createInitialGameState(
     if (!nations[rel.a] || !nations[rel.b]) continue;
     nations[rel.a].relations[rel.b] = rel.relation;
     nations[rel.b].relations[rel.a] = rel.relation;
-    nations[rel.a].diplomacy[rel.b] = rel.status;
-    nations[rel.b].diplomacy[rel.a] = rel.status;
+    // Start in peace during the opening 1-minute Team-Up Truce (preserve tension via relations).
+    const safeStatus: DiplomaticStatus = rel.status === 'war' ? 'peace' : rel.status;
+    nations[rel.a].diplomacy[rel.b] = safeStatus;
+    nations[rel.b].diplomacy[rel.a] = safeStatus;
   }
 
   const playerDef = getFactionDef(safePlayerFaction);
-  const existingWar = PLAYABLE_FACTIONS.find(
-    (fid) => fid !== safePlayerFaction && nations[safePlayerFaction].diplomacy[fid] === 'war'
-  );
-  const defaultEnemy: FactionId =
-    existingWar ??
-    (playerDef.defaultRival && nations[playerDef.defaultRival] && playerDef.defaultRival !== safePlayerFaction
-      ? playerDef.defaultRival
-      : PLAYABLE_FACTIONS.find((fid) => fid !== safePlayerFaction) ?? safePlayerFaction);
-
-  if (defaultEnemy !== safePlayerFaction && nations[defaultEnemy]) {
-    nations[safePlayerFaction].diplomacy[defaultEnemy] = 'war';
-    nations[safePlayerFaction].relations[defaultEnemy] = -80;
-    nations[defaultEnemy].diplomacy[safePlayerFaction] = 'war';
-    nations[defaultEnemy].relations[safePlayerFaction] = -80;
-  }
 
   const provinces: Record<string, ProvinceState> = {};
   for (const def of PROVINCE_DEFS) {
@@ -523,6 +516,7 @@ export function createInitialGameState(
     rngSeed,
     rngState: rngSeed,
     simTimeSec: 0,
+    peaceTimerSec: TEAM_UP_DURATION_SEC,
     day: 1,
     hour: 6,
     speed: initialSpeed,
@@ -628,9 +622,9 @@ export function createInitialGameState(
   pushEvent(
     state,
     gameMode === 'spectator'
-      ? `Spectator theater live: 10 AI commanders deployed across South & East Asia.`
-      : `Theater alert: ${playerDef.name} forces mobilized against ${getFactionDef(defaultEnemy).name}.`,
-    'alert',
+      ? `Team-Up Truce active (1:00): 10 AI commanders mobilizing & forming coalitions — no war or combat yet.`
+      : `Team-Up Truce active (1:00): no war or fighting! Build forces and form pacts or coalitions before the truce ends.`,
+    'diplomacy',
     state.selectedProvinceId ?? undefined
   );
 
@@ -790,6 +784,19 @@ export function issueMoveOrder(
   if (actingFactionId && unit.owner !== actingFactionId) {
     return { ok: false, message: 'Army not under your command' };
   }
+  const destState = state.provinces[targetProvinceId];
+  if (
+    isTeamUpActive(state) &&
+    destState &&
+    destState.owner !== NEUTRAL_FACTION_ID &&
+    destState.owner !== unit.owner &&
+    !areCoalitionAllies(state, unit.owner, destState.owner)
+  ) {
+    return {
+      ok: false,
+      message: `Team-Up Truce active (${getTeamUpRemainingSec(state)}s left) — cannot enter foreign borders`,
+    };
+  }
   const domain = UNIT_DEFS[unit.type].domain;
   const startId = unit.toProvinceId ?? unit.provinceId;
   const route = findRoute(startId, targetProvinceId, domain);
@@ -821,6 +828,19 @@ export function appendWaypointOrder(
   if (!unit) return { ok: false, message: 'Army not found' };
   if (actingFactionId && unit.owner !== actingFactionId) {
     return { ok: false, message: 'Army not under your command' };
+  }
+  const destState = state.provinces[targetProvinceId];
+  if (
+    isTeamUpActive(state) &&
+    destState &&
+    destState.owner !== NEUTRAL_FACTION_ID &&
+    destState.owner !== unit.owner &&
+    !areCoalitionAllies(state, unit.owner, destState.owner)
+  ) {
+    return {
+      ok: false,
+      message: `Team-Up Truce active (${getTeamUpRemainingSec(state)}s left) — cannot enter foreign borders`,
+    };
   }
   const domain = UNIT_DEFS[unit.type].domain;
   const anchorId =
@@ -887,6 +907,12 @@ export function issueAttackOrder(
   if (!unit) return { ok: false, message: 'Army not under your command' };
   const targetState = state.provinces[targetProvinceId];
   if (!targetState) return { ok: false, message: 'Invalid attack target' };
+  if (isTeamUpActive(state) && targetState.owner !== factionId) {
+    return {
+      ok: false,
+      message: `Team-Up Truce active (${getTeamUpRemainingSec(state)}s left) — no attacks yet`,
+    };
+  }
   if (areCoalitionAllies(state, factionId, targetState.owner)) {
     return { ok: false, message: 'Cannot attack a Coalition ally' };
   }
@@ -1136,6 +1162,12 @@ export function setDiplomacy(
   const tNat = state.nations[target];
   if (!aNat || !tNat) return { ok: false, message: 'Nation unavailable' };
 
+  if (status === 'war' && isTeamUpActive(state)) {
+    return {
+      ok: false,
+      message: `Team-Up Truce active (${getTeamUpRemainingSec(state)}s left) — no war declarations yet`,
+    };
+  }
   if (status === 'war' && areCoalitionAllies(state, actor, target)) {
     return { ok: false, message: 'Coalition partners cannot declare war on each other' };
   }
@@ -1216,6 +1248,12 @@ export function launchMissile(
   const nation = state.nations[factionId];
   const mDef = MISSILE_DEFS[kind];
 
+  if (isTeamUpActive(state)) {
+    return {
+      ok: false,
+      message: `Team-Up Truce active (${getTeamUpRemainingSec(state)}s left) — missiles locked`,
+    };
+  }
   if (!fromState || !fromDef || !targetState || !targetDef || !nation || !mDef) {
     return { ok: false, message: 'Invalid strike coordinates' };
   }
@@ -1472,6 +1510,21 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
 
   if (state.phase !== 'playing' || state.speed === 0) return;
 
+  const wasTeamUp = isTeamUpActive(state);
+  if (wasTeamUp) {
+    state.peaceTimerSec = Math.max(0, (state.peaceTimerSec ?? 0) - dt);
+    if (state.peaceTimerSec <= 0) {
+      state.peaceTimerSec = 0;
+      pushEvent(
+        state,
+        'Team-Up Truce ended! War declarations, missile strikes, and combat are now live.',
+        'alert'
+      );
+      hooks.onAlert?.();
+    }
+  }
+  const teamUpActive = isTeamUpActive(state);
+
   const simDt = dt * state.speed;
   const prevHourIndex = Math.floor(state.simTimeSec / SECONDS_PER_GAME_HOUR);
   state.simTimeSec += simDt;
@@ -1515,8 +1568,8 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
           pState.hp = Math.min(pState.maxHp, pState.hp + 1.5 + garrisonBoost + fortBoost + hospBoost);
         }
 
-        // Low-morale (<34%) insurgency check on ungarrisoned captured provinces
-        if (pState.hp < INSURGENCY_MORALE_THRESHOLD && garrisonCount === 0 && !def.isCapital) {
+        // Low-morale (<34%) insurgency check on ungarrisoned captured provinces (paused during Team-Up Truce)
+        if (!teamUpActive && pState.hp < INSURGENCY_MORALE_THRESHOLD && garrisonCount === 0 && !def.isCapital) {
           if (stepSeededRng(state) < 0.22) {
             const oldOwner = pState.owner;
             pState.owner = NEUTRAL_FACTION_ID;
@@ -1624,6 +1677,8 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
 
           if (spy.type === 'intelligence') {
             spy.lastReport = `Recon active over ${pDef.name} (+neighbors)`;
+          } else if (teamUpActive) {
+            spy.lastReport = 'Standing by (Team-Up Truce active)';
           } else if (spy.type === 'corruption') {
             const drained = Math.min(targetNat.resources.money, 25);
             targetNat.resources.money -= drained;
@@ -1697,6 +1752,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
                 );
               }
             } else if (a.kind === 'diplomacy' && a.targetFactionId && a.diplomacyStatus) {
+              if (teamUpActive && a.diplomacyStatus === 'war') continue;
               setDiplomacy(state, factionId, a.targetFactionId, a.diplomacyStatus, hooks);
             } else if (a.kind === 'tribute' && a.targetFactionId) {
               sendTribute(state, factionId, a.targetFactionId);
@@ -1705,6 +1761,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
             } else if (a.kind === 'assign_officer' && a.officerId && a.provinceId) {
               assignOfficer(state, factionId, a.officerId, a.provinceId);
             } else if (a.kind === 'missile' && a.provinceId && a.targetProvinceId && a.missileKind) {
+              if (teamUpActive) continue;
               launchMissile(state, factionId, a.provinceId, a.targetProvinceId, a.missileKind, botRng);
             } else if (a.kind === 'market_buy' && a.marketResource) {
               buyMarketResource(state, factionId, a.marketResource, a.marketAmount ?? MARKET_LOT_SIZE);
@@ -1859,7 +1916,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
       }
     }
 
-    if (unit.attackCooldown <= 0) {
+    if (!teamUpActive && unit.attackCooldown <= 0) {
       const target = findBestCombatTarget(unit, state);
       if (target) {
         triggerCoalitionMutualDefense(state, unit.owner, target.owner, hooks);
@@ -1984,7 +2041,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
   poolHomogeneousProvinceHp(state);
 
   // 5. Province capturing by uncontested land units (lowers morale so garrisons prevent rebellions)
-  for (const pState of Object.values(state.provinces)) {
+  if (!teamUpActive) for (const pState of Object.values(state.provinces)) {
     const def = PROVINCE_MAP[pState.id];
     if (!def || def.isSea) continue;
     const occupiers = state.units.filter(
@@ -2212,6 +2269,10 @@ export function migrateCampaignSave(raw: unknown): GameState | null {
     speed: migratedSpeed,
     rngSeed: seed,
     rngState: typeof parsed.rngState === 'number' ? parsed.rngState : seed,
+    peaceTimerSec:
+      typeof parsed.peaceTimerSec === 'number' && Number.isFinite(parsed.peaceTimerSec)
+        ? Math.max(0, parsed.peaceTimerSec)
+        : 0,
     market: parsed.market ?? createInitialMarket(),
     officers: Array.isArray(parsed.officers) ? parsed.officers : [],
     spies: Array.isArray(parsed.spies) ? parsed.spies : [],

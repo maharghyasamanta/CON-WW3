@@ -103,8 +103,10 @@ import {
   getRangedTargetProvinces,
   getSpectatorStandings,
   getSpectatorWinner,
+  getTeamUpRemainingSec,
   getVictoryPoints,
   isHostile,
+  isTeamUpActive,
 } from './rules';
 
 const REQUIRED_COUNTRIES = [
@@ -237,6 +239,7 @@ test('Stage 3: 11 research tabs, Day unlock gates, prerequisite checks, and 2 co
 test('Stage 4: Named armies, Split, Loadout, Boost, Route ETA, Rally Points, and Insurgency', () => {
   const state = createInitialGameState('india', 'ArmyTest');
   state.phase = 'playing';
+  state.peaceTimerSec = 0;
   for (const n of Object.values(state.nations)) n.aiTimer = 9999;
 
   const corps = state.units.find((u) => u.owner === 'india' && u.size >= 2)!;
@@ -284,6 +287,7 @@ test('Stage 4: Named armies, Split, Loadout, Boost, Route ETA, Rally Points, and
 test('Stage 4: Anti-air, missile silos, war-crime morale drop, officers, and v1 save migration', () => {
   const state = createInitialGameState('india', 'MissileTest');
   state.phase = 'playing';
+  state.peaceTimerSec = 0;
 
   const baseChance = getAntiAirInterceptChance(state, 'pak_islamabad', 'pakistan');
   state.provinces.pak_islamabad.buildings.antiair = 2;
@@ -447,6 +451,9 @@ test('Stage 5: MAHARGHYA, KULDEEP, and starter_cpp exhibit distinct decisions an
     gameMode: 'spectator',
     botAssignments: { pakistan: 'maharghya' },
   });
+  mState.peaceTimerSec = 0;
+  mState.nations.india.diplomacy.pakistan = 'war';
+  mState.nations.pakistan.diplomacy.india = 'war';
   const mMem = createEmptyBotMemory();
   mMem.enemySightings.air_s1 = {
     unitId: 'air_s1',
@@ -761,6 +768,7 @@ test('Stage U3: Terrain speed/defense, river crossings, and 10 city infrastructu
 test('Stage U4: AA reload saturation window, homogeneous HP pool, hospital healing, and Coalition Mutual Defense', () => {
   const state = createInitialGameState('india', 'CombatU4');
   state.phase = 'playing';
+  state.peaceTimerSec = 0;
   for (const n of Object.values(state.nations)) n.aiTimer = 9999;
 
   // 1. AA reload cooldown enables saturation missile strikes
@@ -914,6 +922,7 @@ test('Army commands: multi-hop waypoint chaining and stop order', () => {
 test('Coalition aid: allies dispatch armies to help attacked coalition members and preserve player control', () => {
   const state = createInitialGameState('india', 'CoalitionAid');
   state.phase = 'playing';
+  state.peaceTimerSec = 0;
   for (const n of Object.values(state.nations)) n.aiTimer = 9999;
 
   // Ally India (player) with Nepal (AI)
@@ -978,3 +987,43 @@ test('Coalition aid: allies dispatch armies to help attacked coalition members a
   );
 });
 
+test('Opening 1-minute Team-Up Truce blocks all war, fighting, missiles, and captures while allowing diplomacy', () => {
+  const state = createInitialGameState('india', 'TruceCmdr', 10);
+  state.phase = 'playing';
+
+  // Starts with 60s truce and zero active wars
+  assert.equal(isTeamUpActive(state), true);
+  assert.equal(getTeamUpRemainingSec(state), 60);
+  for (const a of PLAYABLE_FACTIONS) {
+    for (const b of PLAYABLE_FACTIONS) {
+      assert.notEqual(state.nations[a].diplomacy[b], 'war', `Expected no initial war between ${a} and ${b}`);
+    }
+  }
+
+  // Hostile actions are blocked during the truce
+  const indUnit = state.units.find((u) => u.owner === 'india')!;
+  assert.equal(setDiplomacy(state, 'india', 'pakistan', 'war').ok, false);
+  assert.equal(issueAttackOrder(state, 'india', indUnit.id, 'pak_islamabad').ok, false);
+  assert.equal(issueMoveOrder(state, indUnit.id, 'pak_islamabad', 'india').ok, false);
+  state.provinces.ind_delhi.buildings.silo = 2;
+  assert.equal(launchMissile(state, 'india', 'ind_delhi', 'pak_islamabad', 'conventional').ok, false);
+  assert.equal(findBestCombatTarget(indUnit, state), null);
+  assert.equal(isHostile(state, 'india', 'pakistan'), false);
+
+  // Team-up diplomacy still works freely
+  state.nations.india.relations.nepal = 50;
+  state.nations.nepal.relations.india = 50;
+  assert.equal(setDiplomacy(state, 'india', 'nepal', 'coalition').ok, true);
+
+  // Countdown runs on real unpaused seconds even at 10x speed
+  stepSimulation(state, 30, { stepCapSec: 30 });
+  assert.equal(isTeamUpActive(state), true);
+  assert.equal(getTeamUpRemainingSec(state), 30);
+
+  // Completing the remaining 30 seconds ends the truce and unlocks war
+  stepSimulation(state, 30, { stepCapSec: 30 });
+  assert.equal(isTeamUpActive(state), false);
+  assert.equal(getTeamUpRemainingSec(state), 0);
+  assert.ok(state.events.some((e) => e.text.includes('Team-Up Truce ended')));
+  assert.equal(setDiplomacy(state, 'india', 'pakistan', 'war').ok, true);
+});

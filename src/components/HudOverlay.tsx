@@ -36,7 +36,9 @@ import {
   getMarketBuyCost,
   getMarketSellValue,
   getNationIncomePerHour,
+  getTeamUpRemainingSec,
   getVictoryPoints,
+  isTeamUpActive,
 } from '../game/rules';
 import { FactionId, GameSpeed, GameState, TradeableResourceKey } from '../game/types';
 import { NationFlag } from './NationFlag';
@@ -110,6 +112,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   ).length;
   const doctrineDef = DOCTRINE_CONFIG[nation.militaryDoctrine ?? 'european'];
   const focusDef = nation.strategicFocus ? STRATEGIC_FOCUS_DEFS[nation.strategicFocus] : null;
+  const teamUpActive = isTeamUpActive(gameState);
+  const teamUpRemaining = getTeamUpRemainingSec(gameState);
+  const teamUpClock = `${Math.floor(teamUpRemaining / 60)}:${String(teamUpRemaining % 60).padStart(2, '0')}`;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3.5">
@@ -372,6 +377,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {marketOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             {marketOpen ? 'HIDE MARKET' : 'SHOW MARKET'}
           </button>
+
+          {teamUpActive && (
+            <div
+              className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50/95 px-3.5 py-1 text-[11px] font-bold tracking-wide text-emerald-800 shadow-md"
+              title="No wars, attacks, missile strikes, or captures until timer ends — build forces and form coalitions!"
+            >
+              <Shield className="h-3.5 w-3.5 text-emerald-600" />
+              <span>TEAM-UP TRUCE</span>
+              <span className="font-mono-nums rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {teamUpClock}
+              </span>
+              <span className="hidden sm:inline font-medium text-emerald-700">· No War</span>
+            </div>
+          )}
 
           {marketOpen && (
             <div className="mt-2 w-[540px] max-w-[92vw] rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl">

@@ -29,7 +29,9 @@ import {
   getArmyCombatStats,
   getNeighborsForDomain,
   getProvinceHealingPerDay,
+  getTeamUpRemainingSec,
   isHostile,
+  isTeamUpActive,
 } from '../game/rules';
 import { GameState, LoadoutId, MapArtStyle, UnitEntity } from '../game/types';
 import { NationFlag } from './NationFlag';
@@ -91,6 +93,8 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
   const allAir = units.every((u) => UNIT_DEFS[u.type].domain === 'air');
   const allSea = units.every((u) => UNIT_DEFS[u.type].domain === 'sea');
   const sameProvince = units.every((u) => u.provinceId === primary.provinceId);
+  const truceActive = isTeamUpActive(gameState);
+  const truceSec = getTeamUpRemainingSec(gameState);
 
   const combined = useMemo(() => {
     let atk = 0;
@@ -230,9 +234,11 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
 
           <button
             type="button"
+            disabled={truceActive}
+            title={truceActive ? `Attacks locked during Team-Up Truce (${truceSec}s left)` : undefined}
             onClick={() => onChangeCommandMode(commandMode === 'attack' ? 'default' : 'attack')}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold shadow-md transition cursor-pointer ${
-              commandMode === 'attack'
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+              commandMode === 'attack' && !truceActive
                 ? 'border-red-400 bg-red-600 text-white ring-2 ring-red-300/60'
                 : tactical
                   ? 'border-slate-500/80 bg-slate-800/95 text-red-300 hover:bg-slate-700'
@@ -240,7 +246,7 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
             }`}
           >
             <Crosshair className="h-3.5 w-3.5" />
-            Attack
+            {truceActive ? `Truce ${truceSec}s` : 'Attack'}
           </button>
 
           <button
@@ -686,7 +692,7 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
                   })}
                 </select>
 
-                {attackTargets.length > 0 && (
+                {attackTargets.length > 0 && !truceActive && (
                   <button
                     type="button"
                     onClick={() => onIssueAttack(unitIds, attackTargets[0].id)}
