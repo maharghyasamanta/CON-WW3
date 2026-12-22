@@ -251,7 +251,7 @@ export function CommandDrawers({
       if (!res.ok) throw new Error(data.error || 'Could not launch Genie 4 session.');
       if (!videoRef.current) throw new Error('Video surface unavailable.');
       const prov = gameState.selectedProvinceId ? PROVINCE_MAP[gameState.selectedProvinceId] : null;
-      const worldPrompt = `First-person aerial reconnaissance drone flying steadily forward over ${prov?.name ?? 'the North Atlantic'} modern coastal theater with naval cruisers, ocean spray, distant smoke plumes, overcast daylight, wind rushing and distant propeller propulsion, no music, no camera cuts.`;
+      const worldPrompt = `First-person aerial reconnaissance drone flying steadily forward over ${prov?.name ?? 'New Delhi and the Northern Theater'} modern combined-arms theater with armored columns, rugged mountains, distant smoke plumes, overcast daylight, wind rushing and distant propeller propulsion, no music, no camera cuts.`;
       const handle = await startGenieWorld(
         videoRef.current,
         data.interactionId,

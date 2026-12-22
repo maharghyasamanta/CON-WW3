@@ -61,7 +61,8 @@ export interface ProvinceDef {
   baseIncome: Partial<Resources>;
   neighbors: string[];
   seaNeighbors?: string[];
-  polygon: Array<[number, number]>; // [lat, lng] approximate territory hull for crisp washes
+  polygon: Array<[number, number]>; // [lat, lng] primary outer ring
+  polygons?: Array<Array<[number, number]>>; // [lat, lng] full MultiPolygon outer rings
 }
 
 export interface ProvinceState {

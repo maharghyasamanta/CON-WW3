@@ -30,12 +30,12 @@ export function GoogleTheaterMap({
 
   return (
     <div className="h-full w-full" data-testid="google-theater-map">
-      <APIProvider apiKey={MAPS_API_KEY} language="en" region="US">
+      <APIProvider apiKey={MAPS_API_KEY} language="en" region="IN">
         <GoogleMap
           mapId="DEMO_MAP_ID"
           internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-          defaultCenter={{ lat: 32, lng: 12 }}
-          defaultZoom={2.6}
+          defaultCenter={{ lat: 24.5, lng: 88.5 }}
+          defaultZoom={4}
           mapTypeId="hybrid"
           gestureHandling="greedy"
           disableDefaultUI={false}

@@ -27,9 +27,14 @@ import { computeAiActions } from './ai';
 import {
   COUNTRY_LIST,
   FACTION_DEFS,
+  GEO_DATA,
+  MAP_BOUNDS,
   NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
+  PROVINCE_DEFS,
   PROVINCE_MAP,
+  TOTAL_LAND_VP,
+  VP_TARGET,
   getFactionDef,
   isPlayableFaction,
 } from './mapData';
@@ -82,18 +87,94 @@ test('createInitialGameState initializes all data-driven countries and falls bac
   assert.equal(fallback.playerFaction, 'india');
 });
 
-test('findRoute respects land, sea, and air domains', () => {
-  const landRoute = findRoute('us_east', 'mexico', 'land');
-  assert.ok(landRoute && landRoute.length > 0, 'Land route should exist between US East and Mexico');
+test('South Asia Natural Earth map defines 41 land provinces, 6 sea zones, and India-POV borders', () => {
+  const landProvs = PROVINCE_DEFS.filter((p) => !p.isSea);
+  const seaProvs = PROVINCE_DEFS.filter((p) => p.isSea);
+  assert.equal(landProvs.length, 41);
+  assert.equal(seaProvs.length, 6);
+  assert.ok(GEO_DATA.countries.length === 10);
 
-  const noSeaLand = findRoute('us_east', 'north_atlantic', 'land');
+  for (const p of landProvs) {
+    assert.ok(p.polygons && p.polygons.length > 0, `${p.id} must have Natural Earth polygons`);
+    assert.ok(p.polygon.length >= 4, `${p.id} primary polygon ring must be closed`);
+    for (const ring of p.polygons) {
+      for (const [lat, lng] of ring) {
+        assert.ok(
+          lat >= MAP_BOUNDS.minLat - 0.5 &&
+            lat <= MAP_BOUNDS.maxLat + 0.5 &&
+            lng >= MAP_BOUNDS.minLng - 0.5 &&
+            lng <= MAP_BOUNDS.maxLng + 0.5,
+          `${p.id} vertex (${lat}, ${lng}) out of MAP_BOUNDS`
+        );
+      }
+    }
+  }
+
+  // India point-of-view ownership for Ladakh, Jammu & Kashmir, and Northeast (Arunachal Pradesh)
+  assert.equal(PROVINCE_MAP.ind_ladakh.initialOwner, 'india');
+  assert.equal(PROVINCE_MAP.ind_jk.initialOwner, 'india');
+  assert.equal(PROVINCE_MAP.ind_northeast.initialOwner, 'india');
+
+  // Capitals exist, are marked isCapital, and are owned by their country
+  for (const cid of PLAYABLE_FACTIONS) {
+    const cap = PROVINCE_MAP[getFactionDef(cid).capitalId];
+    assert.ok(cap, `${cid} capital missing`);
+    assert.equal(cap.isCapital, true, `${cid} capital ${cap.id} must have isCapital: true`);
+    assert.equal(cap.initialOwner, cid, `${cid} capital ${cap.id} must be owned by ${cid}`);
+  }
+});
+
+test('province land and sea adjacency graphs are strictly symmetric', () => {
+  for (const p of PROVINCE_DEFS) {
+    for (const nId of p.neighbors) {
+      const n = PROVINCE_MAP[nId];
+      assert.ok(n, `${p.id} references unknown land neighbor ${nId}`);
+      assert.notEqual(nId, p.id, `${p.id} has self-loop in neighbors`);
+      assert.ok(
+        n.neighbors.includes(p.id),
+        `Asymmetric land edge: ${p.id} -> ${nId} missing reverse`
+      );
+    }
+    for (const sId of p.seaNeighbors ?? []) {
+      const s = PROVINCE_MAP[sId];
+      assert.ok(s, `${p.id} references unknown sea neighbor ${sId}`);
+      assert.notEqual(sId, p.id, `${p.id} has self-loop in seaNeighbors`);
+      assert.ok(
+        (s.seaNeighbors ?? []).includes(p.id),
+        `Asymmetric sea edge: ${p.id} -> ${sId} missing reverse`
+      );
+    }
+  }
+});
+
+test('VP_TARGET is calibrated to South Asia theater total VP', () => {
+  const state = createInitialGameState('india', 'Test');
+  assert.ok(TOTAL_LAND_VP > 200, `TOTAL_LAND_VP should be substantial (got ${TOTAL_LAND_VP})`);
+  assert.ok(
+    VP_TARGET >= TOTAL_LAND_VP * 0.45 && VP_TARGET <= TOTAL_LAND_VP * 0.65,
+    `VP_TARGET (${VP_TARGET}) should be between 45% and 65% of TOTAL_LAND_VP (${TOTAL_LAND_VP})`
+  );
+  for (const cid of PLAYABLE_FACTIONS) {
+    const startVp = getVictoryPoints(state, cid);
+    assert.ok(
+      startVp < VP_TARGET,
+      `${cid} starting VP (${startVp}) must be strictly below VP_TARGET (${VP_TARGET})`
+    );
+  }
+});
+
+test('findRoute respects land, sea, and air domains', () => {
+  const landRoute = findRoute('ind_delhi', 'bgd_dhaka', 'land');
+  assert.ok(landRoute && landRoute.length > 0, 'Land route should exist between New Delhi and Dhaka');
+
+  const noSeaLand = findRoute('ind_gujarat', 'sea_arabian', 'land');
   assert.equal(noSeaLand, null, 'Land units cannot enter open sea zones');
 
-  const seaRoute = findRoute('us_east', 'uk', 'sea');
-  assert.ok(seaRoute && seaRoute.includes('north_atlantic'), 'Naval units cross Atlantic sea zone');
+  const seaRoute = findRoute('ind_west', 'chn_east', 'sea');
+  assert.ok(seaRoute && seaRoute.includes('sea_indian_south'), 'Naval units sail between Mumbai and Shanghai');
 
-  const airRoute = findRoute('us_east', 'moscow', 'air');
-  assert.ok(airRoute && airRoute.length > 0, 'Air units cross oceans and continents');
+  const airRoute = findRoute('ind_delhi', 'mdv_male', 'air');
+  assert.ok(airRoute && airRoute.length > 0, 'Air units cross oceans and mountains');
 });
 
 test('combat math applies rock-paper-scissors bonus and fortifications', () => {
@@ -107,11 +188,11 @@ test('combat math applies rock-paper-scissors bonus and fortifications', () => {
   const tank = state.units.find((u) => u.type === 'tank' && u.owner === 'india')!;
   const inf = state.units.find((u) => u.type === 'infantry' && u.owner === 'pakistan')!;
   const openDmg = computeAttackDamage(tank, inf, state.nations.india, state.nations.pakistan, {
-    ...state.provinces.iran,
+    ...state.provinces.pak_islamabad,
     buildings: { industry: 0, airbase: 0, navalbase: 0, fort: 0 },
   });
   const fortDmg = computeAttackDamage(tank, inf, state.nations.india, state.nations.pakistan, {
-    ...state.provinces.iran,
+    ...state.provinces.pak_islamabad,
     buildings: { industry: 0, airbase: 0, navalbase: 0, fort: 3 },
   });
   assert.ok(fortDmg < openDmg, 'Bunkers should mitigate incoming attack damage');
@@ -123,11 +204,11 @@ test('recruitment deducts resources and completes queue over simulation ticks', 
   const beforeFunds = state.nations.india.resources.funds;
   const beforeCount = state.units.filter((u) => u.owner === 'india').length;
 
-  const res = startRecruiting(state, 'india', 'india', 'infantry');
+  const res = startRecruiting(state, 'india', 'ind_delhi', 'infantry');
   assert.equal(res.ok, true);
   assert.ok(state.nations.india.resources.funds < beforeFunds, 'Recruitment must deduct funds');
 
-  // Move hostile Pakistan units out of range temporarily so test isolates recruitment completion
+  // Remove hostile Pakistan units so test isolates recruitment completion
   state.units = state.units.filter((u) => u.owner !== 'pakistan');
 
   for (let i = 0; i < 180; i++) {
@@ -137,33 +218,35 @@ test('recruitment deducts resources and completes queue over simulation ticks', 
   assert.ok(afterCount >= beforeCount + 1, 'Queued infantry should spawn after build time');
 });
 
-test('move order routes unit and simulation captures neutral province', () => {
+test('move order routes unit and simulation captures uncontested province', () => {
   const state = createInitialGameState('india', 'Test');
   state.phase = 'playing';
   state.units = state.units.filter((u) => u.owner === 'india');
-  const inf = state.units.find((u) => u.owner === 'india' && u.type === 'infantry')!;
-  assert.ok(inf, 'Starting India infantry should exist');
+  for (const n of Object.values(state.nations)) {
+    n.aiTimer = 999;
+  }
+  const inf = state.units.find((u) => u.owner === 'india' && u.type === 'infantry' && u.provinceId === 'ind_delhi')!;
+  assert.ok(inf, 'Starting India infantry in New Delhi should exist');
 
-  const move = issueMoveOrder(state, inf.id, 'saudi');
+  const move = issueMoveOrder(state, inf.id, 'pak_islamabad');
   assert.equal(move.ok, true);
 
   state.speed = 4;
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 80; i++) {
     stepSimulation(state, 0.05);
   }
-  assert.equal(state.provinces.saudi.owner, 'india', 'Uncontested neutral province should be captured by India');
+  assert.equal(state.provinces.pak_islamabad.owner, 'india', 'Uncontested enemy province should be captured by India');
 });
 
 test('air units do not block land capture of uncontested province', () => {
   const state = createInitialGameState('india', 'Test');
   state.phase = 'playing';
-  // Keep only India infantry attacking Pakistan capital and a Pakistan fighter hovering overhead
   const indInf = state.units.find((u) => u.owner === 'india' && u.type === 'infantry')!;
   const pakFighter = state.units.find((u) => u.owner === 'pakistan' && u.type === 'fighter')!;
   assert.ok(indInf && pakFighter);
-  indInf.provinceId = 'iran';
+  indInf.provinceId = 'pak_islamabad';
   indInf.toProvinceId = null;
-  pakFighter.provinceId = 'iran';
+  pakFighter.provinceId = 'pak_islamabad';
   pakFighter.toProvinceId = null;
   state.units = [indInf, pakFighter];
   indInf.attackCooldown = 999;
@@ -173,7 +256,7 @@ test('air units do not block land capture of uncontested province', () => {
   for (let i = 0; i < 40; i++) {
     stepSimulation(state, 0.05);
   }
-  assert.equal(state.provinces.iran.owner, 'india', 'Airborne defenders should not prevent ground capture');
+  assert.equal(state.provinces.pak_islamabad.owner, 'india', 'Airborne defenders should not prevent ground capture');
 });
 
 test('victory outcome triggers at VP target', () => {
@@ -204,7 +287,7 @@ test('AI produces valid actions without throwing', () => {
   assert.ok(Array.isArray(actions));
   assert.equal(isHostile(state, 'india', 'pakistan'), true);
   assert.ok(canAfford(state.nations.pakistan.resources, { funds: 100 }));
-  assert.ok(PROVINCE_MAP.iran.isCapital);
+  assert.ok(PROVINCE_MAP.pak_islamabad.isCapital);
 });
 
 test('cosineSimilarity computes exact normalized similarity', () => {
@@ -217,8 +300,8 @@ test('artillery detects adjacent hostile units for ranged bombardment', () => {
   const arty = state.units.find((u) => u.owner === 'india' && u.type === 'artillery')!;
   assert.ok(arty, 'India starting artillery should exist');
   const rangeProvs = getRangedTargetProvinces(arty);
-  assert.ok(rangeProvs.includes('iran'), 'India artillery should reach adjacent Pakistan stand-in');
-  assert.ok(!rangeProvs.includes('brazil'), 'Artillery should not reach distant Brazil');
+  assert.ok(rangeProvs.includes('pak_islamabad'), 'India artillery in New Delhi should reach adjacent Islamabad');
+  assert.ok(!rangeProvs.includes('chn_beijing'), 'Artillery should not reach distant Beijing');
   const target = findBestCombatTarget(arty, state);
   assert.ok(target && target.owner === 'pakistan', 'Artillery should lock onto hostile Pakistan unit');
 });
@@ -237,14 +320,14 @@ test('fighter gains strong air superiority bonus against bomber', () => {
 test('stack move order dispatches all friendly stationary units in province', () => {
   const state = createInitialGameState('india', 'Test');
   const stationaryBefore = state.units.filter(
-    (u) => u.owner === 'india' && u.provinceId === 'india' && !u.toProvinceId
+    (u) => u.owner === 'india' && u.provinceId === 'ind_delhi' && !u.toProvinceId
   );
-  assert.ok(stationaryBefore.length >= 2, 'India capital should start with a multi-unit stack');
-  const res = issueStackMoveOrder(state, 'india', 'india', 'china_west');
+  assert.ok(stationaryBefore.length >= 2, 'New Delhi capital should start with a multi-unit stack');
+  const res = issueStackMoveOrder(state, 'ind_delhi', 'india', 'ind_up');
   assert.equal(res.ok, true);
   assert.equal(res.moved, stationaryBefore.length);
   for (const u of stationaryBefore) {
-    assert.equal(u.toProvinceId, 'china_west');
+    assert.equal(u.toProvinceId, 'ind_up');
   }
 });
 

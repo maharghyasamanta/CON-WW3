@@ -99,8 +99,8 @@ function spawnUnit(
   const nation = state.nations[owner];
   const hpMult = nation ? getTechModifiers(nation).hpMult[type] ?? 1 : 1;
   const maxHp = Math.round(def.maxHp * hpMult);
-  const jitterLat = (Math.random() - 0.5) * 1.4;
-  const jitterLng = (Math.random() - 0.5) * 1.8;
+  const jitterLat = (Math.random() - 0.5) * 0.35;
+  const jitterLng = (Math.random() - 0.5) * 0.4;
 
   const unit: UnitEntity = {
     id: nextId(state, 'u'),
@@ -265,17 +265,37 @@ export function createInitialGameState(
       spawnUnit(state, fid, 'tank', capId);
       spawnUnit(state, fid, 'artillery', capId);
       spawnUnit(state, fid, 'fighter', capId);
-      for (const extra of owned.filter((p) => p.id !== capId)) {
+      // Place modest garrisons on up to 3 border/coastal hubs (preferring provinces bordering rivals)
+      const extras = owned
+        .filter((p) => p.id !== capId)
+        .sort((a, b) => {
+          const aHostile = a.neighbors.some((nid) => PROVINCE_MAP[nid]?.initialOwner !== fid && PROVINCE_MAP[nid]?.initialOwner !== NEUTRAL_FACTION_ID) ? 1 : 0;
+          const bHostile = b.neighbors.some((nid) => PROVINCE_MAP[nid]?.initialOwner !== fid && PROVINCE_MAP[nid]?.initialOwner !== NEUTRAL_FACTION_ID) ? 1 : 0;
+          return bHostile - aHostile || b.vpValue - a.vpValue;
+        })
+        .slice(0, 3);
+      for (const extra of extras) {
         spawnUnit(state, fid, 'infantry', extra.id);
-        spawnUnit(state, fid, 'tank', extra.id);
+        if (extra.isCoastal && extra.seaNeighbors && extra.seaNeighbors.length > 0 && extras[0] === extra) {
+          spawnUnit(state, fid, 'cruiser', extra.seaNeighbors[0]);
+        } else {
+          spawnUnit(state, fid, 'tank', extra.id);
+        }
       }
       if (capDef?.isCoastal && capDef.seaNeighbors && capDef.seaNeighbors.length > 0) {
         spawnUnit(state, fid, 'cruiser', capDef.seaNeighbors[0]);
+      } else {
+        const coastal = owned.find((p) => p.isCoastal && p.seaNeighbors && p.seaNeighbors.length > 0);
+        if (coastal && coastal.seaNeighbors) {
+          spawnUnit(state, fid, 'submarine', coastal.seaNeighbors[0]);
+        }
       }
     } else if (tier === 'regional') {
       spawnUnit(state, fid, 'tank', capId);
       spawnUnit(state, fid, 'artillery', capId);
       spawnUnit(state, fid, 'fighter', capId);
+      const secondary = owned.find((p) => p.id !== capId);
+      if (secondary) spawnUnit(state, fid, 'infantry', secondary.id);
     } else {
       spawnUnit(state, fid, 'infantry', capId);
       if (capDef?.isCoastal && capDef.seaNeighbors && capDef.seaNeighbors.length > 0) {
@@ -667,13 +687,11 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         const nation = state.nations[unit.owner];
         const speedMult = nation ? getTechModifiers(nation).speedMult : 1;
         const speed = UNIT_DEFS[unit.type].speed * speedMult;
-        // Edge travel time based on distance
+        // Regional edge travel time calibrated to South/East Asia degree scale (Stage 4 rescales to 1 day = 1 hr)
         const dLat = toDef.lat - fromDef.lat;
-        let dLng = toDef.lng - fromDef.lng;
-        if (dLng > 180) dLng -= 360;
-        if (dLng < -180) dLng += 360;
-        const distDeg = Math.max(12, Math.hypot(dLat, dLng * 0.72));
-        const edgeSec = distDeg / (speed * 26);
+        const dLng = toDef.lng - fromDef.lng;
+        const distDeg = Math.max(2.5, Math.hypot(dLat, dLng * 0.89));
+        const edgeSec = distDeg / (speed * 7.5);
 
         unit.moveProgress += simDt / edgeSec;
         const t = Math.min(1, unit.moveProgress);
