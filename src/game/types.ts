@@ -434,6 +434,8 @@ export interface GameState {
   rngSeed: number;
   rngState: number;
   simTimeSec: number;
+  /** Remaining seconds in the opening 1-minute Team-Up Truce (no war/combat/captures while > 0). */
+  peaceTimerSec?: number;
   day: number;
   hour: number;
   speed: GameSpeed;

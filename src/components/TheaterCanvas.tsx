@@ -24,9 +24,14 @@ import { FactionId, GameState, MapArtStyle, UnitEntity } from '../game/types';
 interface TheaterCanvasProps {
   stateRef: React.MutableRefObject<GameState>;
   artStyle?: MapArtStyle;
+  commandMode?: 'default' | 'move' | 'attack' | 'waypoint' | 'patrol';
+  selectedUnitIds?: string[];
   onSelectProvince: (provinceId: string) => void;
-  onSelectUnit: (unitId: string) => void;
+  onSelectUnit: (unitId: string, opts?: { additive?: boolean; selectStack?: boolean }) => void;
   onOrderUnitMove: (unitId: string, targetProvinceId: string) => void;
+  onOrderUnitAttack?: (unitId: string, targetProvinceId: string) => void;
+  onAppendWaypoint?: (unitId: string, targetProvinceId: string) => void;
+  onClearCommandMode?: () => void;
   onTickVisuals?: () => void;
   focusTarget?: { lat: number; lng: number; seq: number } | null;
   hasRightPanel?: boolean;
@@ -494,33 +499,106 @@ function drawPinMarker(
   ctx.restore();
 }
 
-function drawEtaBubble(ctx: CanvasRenderingContext2D, x: number, y: number, label: string, hostile: boolean) {
+function drawEtaBubble(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  label: string,
+  hostile: boolean,
+  dark = false
+) {
   ctx.save();
   ctx.font = '600 9.5px "Inter", sans-serif';
-  const w = Math.max(30, ctx.measureText(label).width + 12);
-  const h = 17;
+  const w = Math.max(40, ctx.measureText(label).width + 14);
+  const h = 18;
 
-  ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = hostile ? '#dc2626' : '#1a73e8';
+  ctx.fillStyle = dark ? 'rgba(15, 23, 42, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+  ctx.strokeStyle = hostile ? '#ef4444' : dark ? '#38bdf8' : '#1a73e8';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.roundRect(x - w / 2, y - h / 2, w, h, 8.5);
+  ctx.roundRect(x - w / 2, y - h / 2, w, h, 9);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = hostile ? '#b91c1c' : '#1e40af';
+  ctx.fillStyle = hostile ? (dark ? '#fca5a5' : '#b91c1c') : dark ? '#e0f2fe' : '#1e40af';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, x, y + 0.5);
   ctx.restore();
 }
 
+function drawUnitTooltip(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  vw: number,
+  rightMargin: number,
+  unit: UnitEntity,
+  stackUnits: UnitEntity[],
+  nationEtaSec: number | null,
+  dark: boolean
+) {
+  const fDef = getFactionDef(unit.owner);
+  const isStack = stackUnits.length > 1;
+  const totalSize = stackUnits.reduce((s, u) => s + (u.size ?? 1), 0);
+  const totalHp = stackUnits.reduce((s, u) => s + Math.ceil(u.hp), 0);
+  const totalMax = stackUnits.reduce((s, u) => s + u.maxHp, 0);
+  const title = isStack
+    ? `${stackUnits.length} units stacked (${fDef.shortName}) x${totalSize}`
+    : `${unit.name} (${fDef.shortName}) x${unit.size}`;
+  const hpText = `${totalHp}/${totalMax} HP`;
+  const sub =
+    nationEtaSec !== null
+      ? `Est. Arrival: ${formatDuration(nationEtaSec)} · ${hpText}`
+      : isStack
+        ? `Click to select stack · ${hpText}`
+        : `${UNIT_DEFS[unit.type].shortName} · ${hpText}`;
+
+  ctx.save();
+  ctx.font = '700 11px "Inter", sans-serif';
+  const w1 = ctx.measureText(title).width;
+  ctx.font = '500 10px "Inter", sans-serif';
+  const w2 = ctx.measureText(sub).width;
+  const w = Math.max(w1, w2) + 20;
+  const h = 38;
+  const maxRight = Math.max(w + 16, vw - rightMargin - 12);
+  const bx = Math.max(12, Math.min(maxRight - w, sx - w / 2));
+  const by = Math.max(12, sy - h - 30);
+
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.25)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = dark ? 'rgba(15, 23, 42, 0.96)' : 'rgba(255, 255, 255, 0.98)';
+  ctx.strokeStyle = fDef.color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, w, h, 8);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.stroke();
+
+  ctx.font = '700 11px "Inter", sans-serif';
+  ctx.fillStyle = dark ? '#f8fafc' : '#0f172a';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(title, bx + 10, by + 6);
+
+  ctx.font = '500 10px "Inter", sans-serif';
+  ctx.fillStyle = nationEtaSec !== null ? (dark ? '#7dd3fc' : '#1d4ed8') : dark ? '#cbd5e1' : '#475569';
+  ctx.fillText(sub, bx + 10, by + 21);
+  ctx.restore();
+}
+
 export function TheaterCanvas({
   stateRef,
   artStyle = 'road',
+  commandMode = 'default',
+  selectedUnitIds = [],
   onSelectProvince,
   onSelectUnit,
   onOrderUnitMove,
+  onOrderUnitAttack,
+  onAppendWaypoint,
+  onClearCommandMode,
   onTickVisuals,
   focusTarget,
   hasRightPanel = false,
@@ -530,6 +608,12 @@ export function TheaterCanvas({
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const artStyleRef = useRef<MapArtStyle>(artStyle);
   artStyleRef.current = artStyle;
+  const commandModeRef = useRef(commandMode);
+  commandModeRef.current = commandMode;
+  const selectedIdsRef = useRef<string[]>(selectedUnitIds);
+  selectedIdsRef.current = selectedUnitIds;
+  const hasRightPanelRef = useRef(hasRightPanel);
+  hasRightPanelRef.current = hasRightPanel;
   const invalidateCachesRef = useRef<() => void>(() => {});
   const camRef = useRef({
     x: 0,
@@ -546,11 +630,28 @@ export function TheaterCanvas({
     camStartY: 0,
   });
   const hoverProvinceRef = useRef<string | null>(null);
+  const hoverUnitIdRef = useRef<string | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const requestDrawRef = useRef<() => void>(() => {});
 
-  const callbacksRef = useRef({ onSelectProvince, onSelectUnit, onOrderUnitMove, onTickVisuals });
-  callbacksRef.current = { onSelectProvince, onSelectUnit, onOrderUnitMove, onTickVisuals };
+  const callbacksRef = useRef({
+    onSelectProvince,
+    onSelectUnit,
+    onOrderUnitMove,
+    onOrderUnitAttack,
+    onAppendWaypoint,
+    onClearCommandMode,
+    onTickVisuals,
+  });
+  callbacksRef.current = {
+    onSelectProvince,
+    onSelectUnit,
+    onOrderUnitMove,
+    onOrderUnitAttack,
+    onAppendWaypoint,
+    onClearCommandMode,
+    onTickVisuals,
+  };
 
   useEffect(() => {
     invalidateCachesRef.current();
@@ -703,9 +804,11 @@ export function TheaterCanvas({
         camRef.current.y = Math.max(-BASE_H * 0.4, Math.min(BASE_H * 0.4, dragRef.current.camStartY - dy / scale));
         requestDrawRef.current();
       } else {
-        const { hitProv } = hitTest(e.clientX, e.clientY);
-        if (hoverProvinceRef.current !== hitProv) {
+        const { hitUnit, hitProv } = hitTest(e.clientX, e.clientY);
+        const nextUnitId = hitUnit ? hitUnit.id : null;
+        if (hoverProvinceRef.current !== hitProv || hoverUnitIdRef.current !== nextUnitId) {
           hoverProvinceRef.current = hitProv;
+          hoverUnitIdRef.current = nextUnitId;
           requestDrawRef.current();
         }
       }
@@ -724,17 +827,54 @@ export function TheaterCanvas({
         const { hitUnit, hitProv } = hitTest(e.clientX, e.clientY);
         const st = stateRef.current;
         const selectedUnit = st.selectedUnitId ? st.units.find((u) => u.id === st.selectedUnitId) : null;
+        const mode = commandModeRef.current;
 
         if (e.button === 2 && selectedUnit && selectedUnit.owner === st.playerFaction && hitProv) {
-          callbacksRef.current.onOrderUnitMove(selectedUnit.id, hitProv);
+          if (mode === 'waypoint' && callbacksRef.current.onAppendWaypoint) {
+            callbacksRef.current.onAppendWaypoint(selectedUnit.id, hitProv);
+          } else {
+            callbacksRef.current.onOrderUnitMove(selectedUnit.id, hitProv);
+          }
           requestDrawRef.current();
           return;
         }
 
         if (selectedUnit && selectedUnit.owner === st.playerFaction && hitProv) {
-          const clickingSameUnit = hitUnit && hitUnit.id === selectedUnit.id;
+          if (mode === 'waypoint' && callbacksRef.current.onAppendWaypoint) {
+            const pDef = PROVINCE_MAP[hitProv];
+            const domain = UNIT_DEFS[selectedUnit.type].domain;
+            if (pDef && canUnitEnter(domain, pDef)) {
+              callbacksRef.current.onAppendWaypoint(selectedUnit.id, hitProv);
+              requestDrawRef.current();
+              return;
+            }
+          }
+          if (mode === 'attack' && callbacksRef.current.onOrderUnitAttack) {
+            callbacksRef.current.onOrderUnitAttack(selectedUnit.id, hitProv);
+            callbacksRef.current.onClearCommandMode?.();
+            requestDrawRef.current();
+            return;
+          }
+          if (mode === 'move' || mode === 'patrol') {
+            const pDef = PROVINCE_MAP[hitProv];
+            const domain = UNIT_DEFS[selectedUnit.type].domain;
+            if (pDef && canUnitEnter(domain, pDef)) {
+              callbacksRef.current.onOrderUnitMove(selectedUnit.id, hitProv);
+              callbacksRef.current.onClearCommandMode?.();
+              requestDrawRef.current();
+              return;
+            }
+          }
+
+          const clickingSameUnit = hitUnit && (hitUnit.id === selectedUnit.id || selectedIdsRef.current.includes(hitUnit.id));
           const clickingAnotherFriendlyUnit =
-            hitUnit && hitUnit.owner === st.playerFaction && hitUnit.id !== selectedUnit.id;
+            hitUnit && hitUnit.owner === st.playerFaction && !clickingSameUnit;
+          const additiveMod = e.shiftKey || e.ctrlKey || e.metaKey;
+          if (additiveMod && hitUnit && hitUnit.owner === st.playerFaction) {
+            callbacksRef.current.onSelectUnit(hitUnit.id, { additive: true });
+            requestDrawRef.current();
+            return;
+          }
           if (!clickingSameUnit && !clickingAnotherFriendlyUnit) {
             const pDef = PROVINCE_MAP[hitProv];
             const domain = UNIT_DEFS[selectedUnit.type].domain;
@@ -747,7 +887,15 @@ export function TheaterCanvas({
         }
 
         if (hitUnit) {
-          callbacksRef.current.onSelectUnit(hitUnit.id);
+          const additiveMod = e.shiftKey || e.ctrlKey || e.metaKey;
+          const isStatFriendly =
+            hitUnit.owner === st.playerFaction &&
+            !hitUnit.toProvinceId &&
+            !PROVINCE_MAP[hitUnit.provinceId]?.isSea;
+          callbacksRef.current.onSelectUnit(hitUnit.id, {
+            additive: additiveMod,
+            selectStack: !additiveMod && isStatFriendly,
+          });
         } else if (hitProv) {
           callbacksRef.current.onSelectProvince(hitProv);
         }
@@ -1114,10 +1262,13 @@ export function TheaterCanvas({
 
         let baseBlend: string;
         if (tactical) {
+          const isPlayerOwned = pState.owner === st.playerFaction;
           baseBlend =
             pState.owner === NEUTRAL_FACTION_ID
               ? '#4b5643'
-              : blendHex('#3a5f37', fDef.color, isSelected ? 0.5 : isHovered ? 0.42 : 0.3);
+              : isPlayerOwned
+                ? blendHex('#8a764c', fDef.color, isSelected ? 0.42 : isHovered ? 0.34 : 0.24)
+                : blendHex('#3a483c', fDef.color, isSelected ? 0.46 : isHovered ? 0.36 : 0.25);
         } else {
           baseBlend =
             pState.owner === NEUTRAL_FACTION_ID
@@ -1156,12 +1307,42 @@ export function TheaterCanvas({
         ctx.drawImage(detailBaseCanvas, 0, 0, BASE_W, BASE_H);
       }
 
-      // 6. Selected Unit Ranged Targets + Route Preview with Floating ETA Bubble
+      // 6. Selected Unit Air Range/Patrol Rings, Ranged Targets & Multi-Hop Waypoint Preview
       const selectedUnit = st.selectedUnitId ? st.units.find((u) => u.id === st.selectedUnitId) : null;
+      const activeMode = commandModeRef.current;
+
       if (selectedUnit && selectedUnit.owner === st.playerFaction) {
+        const selDomain = UNIT_DEFS[selectedUnit.type].domain;
+        const originPt = project(selectedUnit.lat, selectedUnit.lng);
+
+        // Air Unit Operational Range / Patrol Ring (matches video 00:24-00:35)
+        if (selDomain === 'air') {
+          const opRadius =
+            selectedUnit.type === 'awacs' || selectedUnit.type === 'uav' || selectedUnit.type === 'stealth_fighter'
+              ? 210
+              : selectedUnit.type === 'bomber'
+                ? 240
+                : 155;
+          ctx.save();
+          ctx.fillStyle = tactical ? 'rgba(226, 232, 240, 0.06)' : 'rgba(26, 115, 232, 0.05)';
+          ctx.strokeStyle = tactical ? 'rgba(241, 245, 249, 0.62)' : 'rgba(26, 115, 232, 0.55)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(originPt.x, originPt.y, opRadius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.strokeStyle = tactical ? 'rgba(241, 245, 249, 0.25)' : 'rgba(26, 115, 232, 0.22)';
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          ctx.arc(originPt.x, originPt.y, opRadius * 0.58, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+
         const rangeTargets = getRangedTargetProvinces(selectedUnit);
         if (rangeTargets.length > 0 && !selectedUnit.toProvinceId) {
-          const originPt = project(selectedUnit.lat, selectedUnit.lng);
           ctx.save();
           for (const tid of rangeTargets) {
             const tDef = PROVINCE_MAP[tid];
@@ -1184,19 +1365,42 @@ export function TheaterCanvas({
         }
       }
 
+      // Route preview line + Air Patrol destination ring + Est. Arrival bubble
       if (selectedUnit && selectedUnit.owner === st.playerFaction && hoverProvinceRef.current) {
         const hoverId = hoverProvinceRef.current;
         const domain = UNIT_DEFS[selectedUnit.type].domain;
-        const route = findRoute(selectedUnit.toProvinceId ?? selectedUnit.provinceId, hoverId, domain);
+        const isWaypointMode = activeMode === 'waypoint';
+        const anchorId = isWaypointMode
+          ? selectedUnit.path.length > 0
+            ? selectedUnit.path[selectedUnit.path.length - 1]
+            : (selectedUnit.toProvinceId ?? selectedUnit.provinceId)
+          : (selectedUnit.toProvinceId ?? selectedUnit.provinceId);
+        const route = findRoute(anchorId, hoverId, domain);
         if (route && route.length > 0) {
           const targetOwner = st.provinces[hoverId]?.owner;
-          const hostileMove = Boolean(targetOwner && isHostile(st, selectedUnit.owner, targetOwner));
+          const hostileMove =
+            activeMode === 'attack' ||
+            Boolean(targetOwner && isHostile(st, selectedUnit.owner, targetOwner));
+          const anchorDef = PROVINCE_MAP[anchorId];
+          const start =
+            isWaypointMode && anchorDef
+              ? project(anchorDef.lat, anchorDef.lng)
+              : project(selectedUnit.lat, selectedUnit.lng);
+
           ctx.save();
-          ctx.strokeStyle = hostileMove ? '#dc2626' : '#1a73e8';
-          ctx.lineWidth = 3.0;
+          ctx.strokeStyle = hostileMove
+            ? '#ef4444'
+            : activeMode === 'waypoint'
+              ? '#06b6d4'
+              : activeMode === 'patrol'
+                ? '#10b981'
+                : tactical
+                  ? '#f8fafc'
+                  : '#1a73e8';
+          ctx.lineWidth = 2.8;
           ctx.setLineDash([7, 5]);
+          ctx.lineDashOffset = -(t * 28);
           ctx.beginPath();
-          const start = project(selectedUnit.lat, selectedUnit.lng);
           ctx.moveTo(start.x, start.y);
           let lastPt = start;
           for (const rid of route) {
@@ -1207,53 +1411,120 @@ export function TheaterCanvas({
             lastPt = pt;
           }
           ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Preview patrol circle around hovered province for air units
+          if (domain === 'air' && (activeMode === 'patrol' || activeMode === 'move')) {
+            ctx.strokeStyle = activeMode === 'patrol' ? 'rgba(16, 185, 129, 0.78)' : 'rgba(248, 250, 252, 0.65)';
+            ctx.fillStyle = activeMode === 'patrol' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(255, 255, 255, 0.08)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(lastPt.x, lastPt.y, 44, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+
+          // Destination target dot
+          ctx.fillStyle = hostileMove ? '#ef4444' : activeMode === 'waypoint' ? '#06b6d4' : '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(lastPt.x, lastPt.y, 4.5, 0, Math.PI * 2);
+          ctx.fill();
           ctx.restore();
 
-          const etaSec = estimateRouteEtaSec(
-            {
-              ...selectedUnit,
-              toProvinceId: route[0],
-              path: route.slice(1),
-              moveProgress: 0,
-            },
-            st.nations[selectedUnit.owner]
+          const simulatedUnit = isWaypointMode
+            ? {
+                ...selectedUnit,
+                toProvinceId: selectedUnit.toProvinceId ?? route[0],
+                path: selectedUnit.toProvinceId ? [...selectedUnit.path, ...route] : route.slice(1),
+              }
+            : {
+                ...selectedUnit,
+                toProvinceId: route[0],
+                path: route.slice(1),
+                moveProgress: 0,
+              };
+          const etaSec = estimateRouteEtaSec(simulatedUnit, st.nations[selectedUnit.owner]);
+          const prefix = activeMode === 'waypoint' ? 'WP Est. ' : 'Est. Arrival: ';
+          drawEtaBubble(
+            ctx,
+            (start.x + lastPt.x) / 2,
+            (start.y + lastPt.y) / 2 - 12,
+            `${prefix}${formatDuration(etaSec)}`,
+            hostileMove,
+            tactical
           );
-          drawEtaBubble(ctx, (start.x + lastPt.x) / 2, (start.y + lastPt.y) / 2, formatDuration(etaSec), hostileMove);
         }
       }
 
-      // Active unit movement lines with ETA bubbles for selected/player units
+      // Active unit movement lines including full multi-hop waypoint chain
       for (const u of st.units) {
         if (!u.toProvinceId) continue;
         if (visibleIds && u.owner !== st.playerFaction && !visibleIds.has(u.provinceId)) continue;
         const pFrom = project(u.lat, u.lng);
-        const targetDef = PROVINCE_MAP[u.toProvinceId];
-        if (!targetDef) continue;
-        const pTo = project(targetDef.lat, targetDef.lng);
+        const legs = [u.toProvinceId, ...u.path];
         const friendly = u.owner === st.playerFaction;
         const enemy = isHostile(st, st.playerFaction, u.owner);
-        const targetOwner = st.provinces[u.toProvinceId]?.owner;
-        const hostileAttack = Boolean(targetOwner && isHostile(st, u.owner, targetOwner));
+        const finalTargetOwner = st.provinces[legs[legs.length - 1]]?.owner;
+        const hostileAttack = Boolean(finalTargetOwner && isHostile(st, u.owner, finalTargetOwner));
 
         ctx.save();
         ctx.strokeStyle = hostileAttack
-          ? 'rgba(220, 38, 38, 0.78)'
+          ? 'rgba(239, 68, 68, 0.85)'
           : friendly
-            ? 'rgba(26, 115, 232, 0.78)'
+            ? tactical
+              ? 'rgba(248, 250, 252, 0.88)'
+              : 'rgba(26, 115, 232, 0.82)'
             : enemy
               ? 'rgba(220, 38, 38, 0.65)'
-              : 'rgba(100, 116, 139, 0.55)';
-        ctx.lineWidth = friendly ? 2.4 : 1.6;
-        ctx.setLineDash([5, 5]);
+              : 'rgba(148, 163, 184, 0.55)';
+        const isSelLine =
+          u.id === st.selectedUnitId || selectedIdsRef.current.includes(u.id);
+        ctx.lineWidth = isSelLine ? 2.8 : friendly ? 2.2 : 1.5;
+        ctx.setLineDash([6, 4]);
         ctx.beginPath();
         ctx.moveTo(pFrom.x, pFrom.y);
-        ctx.lineTo(pTo.x, pTo.y);
+        const pts: Array<{ x: number; y: number }> = [];
+        for (const lid of legs) {
+          const ld = PROVINCE_MAP[lid];
+          if (!ld) continue;
+          const pt = project(ld.lat, ld.lng);
+          ctx.lineTo(pt.x, pt.y);
+          pts.push(pt);
+        }
         ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Draw numbered waypoint nodes for selected or multi-hop friendly units
+        if ((isSelLine || (friendly && legs.length > 1)) && pts.length > 0) {
+          pts.forEach((pt, idx) => {
+            ctx.fillStyle = idx === pts.length - 1 ? (hostileAttack ? '#ef4444' : '#06b6d4') : '#ffffff';
+            ctx.strokeStyle = tactical ? '#0f172a' : '#1e3a8a';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, idx === pts.length - 1 ? 5 : 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            if (legs.length > 1) {
+              ctx.font = '700 7px "Inter", sans-serif';
+              ctx.fillStyle = idx === pts.length - 1 ? '#ffffff' : '#0f172a';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(`${idx + 1}`, pt.x, pt.y + 0.5);
+            }
+          });
+        }
         ctx.restore();
 
-        if (u.id === st.selectedUnitId || (friendly && zoom >= 1.18)) {
+        if (pts.length > 0 && (isSelLine || (friendly && zoom >= 1.18))) {
           const remSec = Math.max(1, estimateRouteEtaSec(u, st.nations[u.owner]));
-          drawEtaBubble(ctx, (pFrom.x + pTo.x) / 2, (pFrom.y + pTo.y) / 2, formatDuration(remSec), hostileAttack);
+          drawEtaBubble(
+            ctx,
+            (pFrom.x + pts[0].x) / 2,
+            (pFrom.y + pts[0].y) / 2 - 10,
+            formatDuration(remSec),
+            hostileAttack,
+            tactical
+          );
         }
       }
 
@@ -1602,7 +1873,9 @@ export function TheaterCanvas({
         const spacing = 34;
         const startX = -((fEntries.length - 1) * spacing) / 2;
         fEntries.forEach(([, group], idx) => {
-          const selectedInGroup = group.find((u) => u.id === st.selectedUnitId);
+          const selectedInGroup = group.find(
+            (u) => u.id === st.selectedUnitId || selectedIdsRef.current.includes(u.id)
+          );
           const rep =
             selectedInGroup ??
             [...group].sort((a, b) => (priorityOrder[b.type] ?? 0) - (priorityOrder[a.type] ?? 0))[0];
@@ -1631,10 +1904,41 @@ export function TheaterCanvas({
         return order[UNIT_DEFS[a.type].domain] - order[UNIT_DEFS[b.type].domain];
       });
       for (const unit of sortedMoving) {
-        drawPinMarker(ctx, unit, unit.id === st.selectedUnitId, t, 0, 0, unit.size ?? 1);
+        const isSel =
+          unit.id === st.selectedUnitId || selectedIdsRef.current.includes(unit.id);
+        drawPinMarker(ctx, unit, isSel, t, 0, 0, unit.size ?? 1);
       }
 
+      // Restore to crisp screen CSS pixel coordinates before drawing tooltip (prevents right-edge clipping!)
       ctx.restore();
+
+      if (hoverUnitIdRef.current) {
+        const hUnit = st.units.find((u) => u.id === hoverUnitIdRef.current && u.hp > 0);
+        if (hUnit && (!visibleIds || hUnit.owner === st.playerFaction || visibleIds.has(hUnit.provinceId))) {
+          const hProv = PROVINCE_MAP[hUnit.provinceId];
+          const isStatLand = !hUnit.toProvinceId && hProv && !hProv.isSea;
+          const pt = isStatLand ? project(hProv.lat, hProv.lng) : project(hUnit.lat, hUnit.lng);
+          const stackUnits = isStatLand
+            ? st.units.filter(
+                (u) =>
+                  u.hp > 0 &&
+                  u.owner === hUnit.owner &&
+                  u.provinceId === hUnit.provinceId &&
+                  !u.toProvinceId
+              )
+            : [hUnit];
+          const sx = (pt.x - BASE_W / 2 - camRef.current.x) * scale + vw / 2 + shakeX;
+          const sy = (pt.y - (isStatLand ? 16 : 0) - BASE_H / 2 - camRef.current.y) * scale + vh / 2 + shakeY;
+          const eta = hUnit.toProvinceId
+            ? estimateRouteEtaSec(hUnit, st.nations[hUnit.owner])
+            : null;
+          const rightMargin = hasRightPanelRef.current ? 378 : 0;
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          drawUnitTooltip(ctx, sx, sy, vw, rightMargin, hUnit, stackUnits, eta, tactical);
+          ctx.restore();
+        }
+      }
       if (isAnimating) {
         rafId = requestAnimationFrame(render);
       }

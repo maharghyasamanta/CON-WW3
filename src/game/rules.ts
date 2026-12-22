@@ -50,6 +50,14 @@ export function areCoalitionAllies(state: GameState | undefined, a: FactionId, b
   return state.nations[a]?.diplomacy[b] === 'coalition' || state.nations[b]?.diplomacy[a] === 'coalition';
 }
 
+export function isTeamUpActive(state: GameState | undefined): boolean {
+  return Boolean(state && (state.peaceTimerSec ?? 0) > 0);
+}
+
+export function getTeamUpRemainingSec(state: GameState | undefined): number {
+  return Math.max(0, Math.ceil(state?.peaceTimerSec ?? 0));
+}
+
 export function getOfficerBonusAtProvince(
   state: GameState | undefined,
   owner: FactionId,
@@ -706,6 +714,7 @@ export function getSpectatorWinner(state: GameState): FactionId | null {
 }
 
 export function isHostile(state: GameState, a: FactionId, b: FactionId): boolean {
+  if (isTeamUpActive(state)) return false;
   if (a === b) return false;
   if (a === NEUTRAL_FACTION_ID || b === NEUTRAL_FACTION_ID) return false;
   if (areCoalitionAllies(state, a, b)) return false;
@@ -713,6 +722,7 @@ export function isHostile(state: GameState, a: FactionId, b: FactionId): boolean
 }
 
 export function canCaptureProvince(unit: UnitEntity, pState: ProvinceState, state: GameState): boolean {
+  if (isTeamUpActive(state)) return false;
   const def = PROVINCE_MAP[pState.id];
   if (!def || def.isSea) return false;
   if (pState.owner === unit.owner) return false;

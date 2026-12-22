@@ -25,6 +25,9 @@ import {
 // At 1x speed: 150 real sec per game hour => 3600 real sec (1 real hour) per 24-hour game day.
 export const SECONDS_PER_GAME_HOUR = 150;
 
+// Opening 60 seconds (1 minute at 1x speed): no war declarations, combat, or captures — team-up time.
+export const TEAM_UP_DURATION_SEC = 60;
+
 export const DEFAULT_ARENA_ID: ArenaId = 'standard_1x';
 
 export const ARENA_LIST: ArenaDef[] = [

@@ -719,31 +719,80 @@ export function executeStrategy(
     });
   }
 
+  const coalitionTargets = getCoalitionReliefTargets(perception);
+  const coalitionAllyProvSet = new Set<string>([
+    ...coalitionTargets.underAttack.map((p) => p.id),
+    ...coalitionTargets.threatenedFrontline.map((p) => p.id),
+    ...(coalitionTargets.hasSharedWar ? coalitionTargets.allyCapitals.map((p) => p.id) : []),
+  ]);
+
   const moves = strategy.pickMoves(perception, rng);
   const validOwnUnitIds = new Set(perception.ownUnits.map((u) => u.id));
-  const assignedUnitIds = new Set<string>();
+  const moveTargetsByUnit = new Map<string, string>();
+  const protectedDefenseUnitIds = new Set<string>();
+
+  for (const u of perception.ownUnits) {
+    const prov = perception.provinces[u.provinceId];
+    if (prov && prov.owner === factionId && (prov.underAttack || getHostileUnitsInProvince(perception, prov.id).length > 0)) {
+      protectedDefenseUnitIds.add(u.id);
+    }
+  }
+
   for (const m of moves) {
     if (!validOwnUnitIds.has(m.unitId)) continue;
+    if (moveTargetsByUnit.has(m.unitId)) continue;
     const unit = perception.ownUnits.find((u) => u.id === m.unitId);
     if (!unit || unit.toProvinceId) continue;
-    const destOwner = perception.provinces[m.targetProvinceId]?.owner ?? null;
-    // Never issue attack against Coalition ally or let land units walk blindly into allies unless rescuing/rallying
-    if (destOwner && perception.diplomacy[destOwner] === 'coalition' && !perception.provinces[m.targetProvinceId]?.underAttack) {
+    const destProv = perception.provinces[m.targetProvinceId];
+    const destOwner = destProv?.owner ?? null;
+    // Allow moving into coalition ally territory only for active defense, threatened frontlines, or shared-war rallies
+    if (
+      destOwner &&
+      destOwner !== factionId &&
+      perception.diplomacy[destOwner] === 'coalition' &&
+      !coalitionAllyProvSet.has(m.targetProvinceId)
+    ) {
       continue;
     }
     const route = findRoute(unit.provinceId, m.targetProvinceId, UNIT_DEFS[unit.type].domain);
     if (route && route.length > 0) {
-      actions.push({
-        kind: 'move',
-        factionId,
-        unitId: m.unitId,
-        targetProvinceId: m.targetProvinceId,
-      });
-      assignedUnitIds.add(m.unitId);
+      moveTargetsByUnit.set(m.unitId, m.targetProvinceId);
     }
   }
 
-  // U4 & U6: Coalition relief dispatches + Hospital healing pull + Campaign Conquest rally
+  // U4 & U6: Proactive Coalition Relief Expedition (can override non-urgent strategy moves when an ally is under attack)
+  const reliefMoves = coordinateCoalitionReliefMoves(
+    perception,
+    coalitionTargets,
+    moveTargetsByUnit,
+    protectedDefenseUnitIds
+  );
+  for (const m of reliefMoves) {
+    moveTargetsByUnit.set(m.unitId, m.targetProvinceId);
+  }
+  if (reliefMoves.length > 0 && plan) {
+    const firstProv = PROVINCE_MAP[reliefMoves[0].targetProvinceId];
+    const allyOwner = perception.provinces[reliefMoves[0].targetProvinceId]?.owner;
+    const allyName = allyOwner && allyOwner !== factionId ? getFactionDef(allyOwner).name : 'coalition ally';
+    const provLabel = firstProv?.name ?? reliefMoves[0].targetProvinceId;
+    if (coalitionTargets.underAttack.length > 0) {
+      plan.strategyNote = `Dispatching ${reliefMoves.length} relief unit${reliefMoves.length > 1 ? 's' : ''} to defend ${allyName} at ${provLabel}`;
+    } else if (coalitionTargets.threatenedFrontline.length > 0) {
+      plan.strategyNote = `Sending ${reliefMoves.length} reinforcement unit${reliefMoves.length > 1 ? 's' : ''} to ${allyName}'s front at ${provLabel}`;
+    }
+  }
+
+  const assignedUnitIds = new Set<string>(moveTargetsByUnit.keys());
+  for (const [unitId, targetProvinceId] of moveTargetsByUnit.entries()) {
+    actions.push({
+      kind: 'move',
+      factionId,
+      unitId,
+      targetProvinceId,
+    });
+  }
+
+  // U4 & U6: Hospital healing pull + remaining spare coalition aid
   const extraSupportMoves = coordinateCoalitionAndHospitalMoves(perception, assignedUnitIds);
   for (const m of extraSupportMoves) {
     actions.push({
@@ -1510,6 +1559,208 @@ export function pickSmartEspionage(
   return null;
 }
 
+export interface CoalitionReliefTargets {
+  allyIds: FactionId[];
+  hasSharedWar: boolean;
+  underAttack: PerceivedProvince[];
+  threatenedFrontline: PerceivedProvince[];
+  counterAttack: PerceivedProvince[];
+  allyCapitals: PerceivedProvince[];
+}
+
+export function getCoalitionReliefTargets(perception: CountryView): CoalitionReliefTargets {
+  const allyIds = Object.entries(perception.diplomacy)
+    .filter(([fid, status]) => fid !== perception.factionId && fid !== NEUTRAL_FACTION_ID && status === 'coalition')
+    .map(([fid]) => fid as FactionId);
+  if (allyIds.length === 0) {
+    return {
+      allyIds: [],
+      hasSharedWar: false,
+      underAttack: [],
+      threatenedFrontline: [],
+      counterAttack: [],
+      allyCapitals: [],
+    };
+  }
+  const allySet = new Set<string>(allyIds);
+  const hasSharedWar = Object.values(perception.diplomacy).some((s) => s === 'war');
+
+  const underAttack: PerceivedProvince[] = [];
+  const threatenedFrontline: PerceivedProvince[] = [];
+  const allyCapitals: PerceivedProvince[] = [];
+
+  for (const p of Object.values(perception.provinces)) {
+    if (p.isSea || !p.owner || !allySet.has(p.owner)) continue;
+    if (p.isCapital) allyCapitals.push(p);
+    const enemiesHere = getHostileUnitsInProvince(perception, p.id);
+    if (p.underAttack || enemiesHere.length > 0) {
+      underAttack.push(p);
+      continue;
+    }
+    const bordersThreat = p.neighbors.some((nId) => {
+      const np = perception.provinces[nId];
+      if (!np || np.isSea) return false;
+      return isHostilePerceived(perception, np.owner) || getHostileUnitsInProvince(perception, nId).length > 0;
+    });
+    if (bordersThreat) {
+      threatenedFrontline.push(p);
+    }
+  }
+
+  const byUrgency = (a: PerceivedProvince, b: PerceivedProvince) =>
+    Number(b.isCapital) - Number(a.isCapital) ||
+    getHostileUnitsInProvince(perception, b.id).length - getHostileUnitsInProvince(perception, a.id).length ||
+    b.vpValue - a.vpValue;
+
+  underAttack.sort(byUrgency);
+  threatenedFrontline.sort(byUrgency);
+  allyCapitals.sort((a, b) => b.vpValue - a.vpValue);
+
+  const counterAttackIds = new Set<string>();
+  const counterAttack: PerceivedProvince[] = [];
+  for (const allyProv of [...underAttack, ...threatenedFrontline]) {
+    for (const nId of allyProv.neighbors) {
+      if (counterAttackIds.has(nId)) continue;
+      const np = perception.provinces[nId];
+      if (!np || np.isSea || !isHostilePerceived(perception, np.owner)) continue;
+      counterAttackIds.add(nId);
+      counterAttack.push(np);
+    }
+  }
+  counterAttack.sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
+
+  return {
+    allyIds,
+    hasSharedWar,
+    underAttack,
+    threatenedFrontline,
+    counterAttack,
+    allyCapitals,
+  };
+}
+
+function coordinateCoalitionReliefMoves(
+  perception: CountryPerception,
+  targets: CoalitionReliefTargets,
+  existingMoves: Map<string, string>,
+  protectedDefenseUnitIds: Set<string>
+): Array<{ unitId: string; targetProvinceId: string }> {
+  const dispatches: Array<{ unitId: string; targetProvinceId: string }> = [];
+  if (targets.allyIds.length === 0) return dispatches;
+
+  const hasUrgent = targets.underAttack.length > 0;
+  const hasFrontline = targets.threatenedFrontline.length > 0 && targets.hasSharedWar;
+  const hasRally = targets.hasSharedWar && targets.allyCapitals.length > 0;
+  if (!hasUrgent && !hasFrontline && !hasRally) return dispatches;
+
+  const allyProvTargetIds = new Set<string>(
+    hasUrgent
+      ? targets.underAttack.map((p) => p.id)
+      : [
+          ...targets.underAttack.map((p) => p.id),
+          ...targets.threatenedFrontline.map((p) => p.id),
+        ]
+  );
+
+  // Own capital guard: keep at least 1 healthy unit in own capital if we have multiple spare healthy units
+  const ownCapital = getOwnProvinces(perception).find((p) => p.isCapital);
+  const capitalHealthyUnits = ownCapital
+    ? perception.ownUnits.filter(
+        (u) => u.provinceId === ownCapital.id && !u.toProvinceId && u.hp >= u.maxHp * 0.55
+      )
+    : [];
+  const reservedCapitalGuardId =
+    capitalHealthyUnits.length >= 2 || (capitalHealthyUnits.length === 1 && perception.ownUnits.length <= 2)
+      ? capitalHealthyUnits[0].id
+      : null;
+
+  // Candidate spare healthy units (never strip actively attacked own provinces, never suicide heavily damaged units)
+  const candidates = perception.ownUnits.filter((u) => {
+    if (u.toProvinceId) return false;
+    if (protectedDefenseUnitIds.has(u.id)) return false;
+    if (reservedCapitalGuardId && u.id === reservedCapitalGuardId) return false;
+    if (u.hp < u.maxHp * 0.55) return false;
+    const assignedDest = existingMoves.get(u.id);
+    if (assignedDest && allyProvTargetIds.has(assignedDest)) return false;
+    // If NOT urgent, only use idle units (don't override active strategy moves)
+    if (!hasUrgent && assignedDest) return false;
+    // Don't pull a unit off an active attack against an enemy province unless an ally is under urgent attack
+    if (assignedDest) {
+      const destOwner = perception.provinces[assignedDest]?.owner ?? null;
+      const attackingOwnFront = isHostilePerceived(perception, destOwner);
+      if (attackingOwnFront && !hasUrgent) return false;
+    }
+    return true;
+  });
+
+  if (candidates.length === 0) return dispatches;
+
+  const targetList = hasUrgent
+    ? targets.underAttack
+    : hasFrontline
+      ? targets.threatenedFrontline
+      : targets.allyCapitals;
+
+  const maxDispatches = hasUrgent
+    ? Math.max(1, Math.min(4, Math.ceil(candidates.length * 0.6)))
+    : hasFrontline
+      ? Math.max(1, Math.min(3, Math.ceil(candidates.length * 0.4)))
+      : 1;
+
+  // If a healthy unit is ALREADY sitting inside a threatened/calm allied province during urgent/frontline war,
+  // allow it to counter-attack an adjacent hostile province threatening the ally.
+  const allySet = new Set<string>(targets.allyIds);
+  const scored: Array<{ unit: PerceivedUnit; destId: string; hops: number; score: number }> = [];
+
+  for (const unit of candidates) {
+    const domain = UNIT_DEFS[unit.type].domain;
+    const curProv = perception.provinces[unit.provinceId];
+    const alreadyInAllyTerritory = Boolean(curProv?.owner && allySet.has(curProv.owner));
+
+    // If stationed inside allied territory and not currently fighting inside an attacked city, counter-attack adjacent aggressor
+    if (alreadyInAllyTerritory && curProv && !curProv.underAttack && getHostileUnitsInProvince(perception, curProv.id).length === 0) {
+      if (domain === 'land' || domain === 'air') {
+        const adjEnemy = targets.counterAttack.find((ep) => curProv.neighbors.includes(ep.id));
+        if (adjEnemy) {
+          scored.push({ unit, destId: adjEnemy.id, hops: 1, score: -10 });
+          continue;
+        }
+      }
+    }
+
+    const maxHops = domain === 'sea' ? 6 : 8;
+    const destCandidates =
+      domain === 'sea'
+        ? targetList
+            .filter((p) => p.isCoastal)
+            .map((p) => p.id)
+        : targetList.map((p) => p.id);
+
+    if (destCandidates.length === 0) continue;
+
+    // Avoid sending more units to a province the unit is already standing in
+    const filteredDests = destCandidates.filter((id) => id !== unit.provinceId);
+    if (filteredDests.length === 0) continue;
+
+    const best = findShortestDomainTarget(unit.provinceId, filteredDests, domain);
+    if (!best || best.hops > maxHops) continue;
+
+    const isIdle = !existingMoves.has(unit.id);
+    // Prefer closer, idle units with higher strength
+    const score = best.hops * 10 - (isIdle ? 12 : 0) - Math.min(8, estimateUnitStrength(unit) * 0.15);
+    scored.push({ unit, destId: best.targetId, hops: best.hops, score });
+  }
+
+  scored.sort((a, b) => a.score - b.score || a.hops - b.hops);
+
+  for (const item of scored) {
+    if (dispatches.length >= maxDispatches) break;
+    dispatches.push({ unitId: item.unit.id, targetProvinceId: item.destId });
+  }
+
+  return dispatches;
+}
+
 function coordinateCoalitionAndHospitalMoves(
   perception: CountryPerception,
   alreadyAssigned: Set<string>
@@ -1525,16 +1776,13 @@ function coordinateCoalitionAndHospitalMoves(
     .filter((p) => (p.buildings?.hospital ?? 0) >= 1 || p.isCapital)
     .sort((a, b) => (b.buildings?.hospital ?? 0) - (a.buildings?.hospital ?? 0) || b.vpValue - a.vpValue);
 
-  const attackedCoalitionProvs = Object.values(perception.provinces)
-    .filter(
-      (p) =>
-        !p.isSea &&
-        p.owner &&
-        p.owner !== perception.factionId &&
-        perception.diplomacy[p.owner] === 'coalition' &&
-        (p.underAttack || getHostileUnitsInProvince(perception, p.id).length > 0)
-    )
-    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
+  const targets = getCoalitionReliefTargets(perception);
+  const allyFallbackIds =
+    targets.underAttack.length > 0
+      ? targets.underAttack.map((p) => p.id)
+      : targets.hasSharedWar
+        ? targets.threatenedFrontline.map((p) => p.id)
+        : [];
 
   for (const unit of idleUnits) {
     const domain = UNIT_DEFS[unit.type].domain;
@@ -1559,15 +1807,14 @@ function coordinateCoalitionAndHospitalMoves(
       }
     }
 
-    // Dispatch spare healthy units to rescue Coalition ally provinces under attack
-    if (attackedCoalitionProvs.length > 0 && unit.hp >= unit.maxHp * 0.65 && (domain === 'land' || domain === 'air')) {
-      const target = findShortestDomainTarget(
-        unit.provinceId,
-        attackedCoalitionProvs.map((p) => p.id),
-        domain
-      );
-      if (target && target.hops <= 3) {
-        extra.push({ unitId: unit.id, targetProvinceId: target.targetId });
+    // Dispatch spare healthy units to rescue Coalition ally provinces under attack or threatened
+    if (allyFallbackIds.length > 0 && unit.hp >= unit.maxHp * 0.65 && (domain === 'land' || domain === 'air')) {
+      const destList = allyFallbackIds.filter((id) => id !== unit.provinceId);
+      if (destList.length > 0) {
+        const target = findShortestDomainTarget(unit.provinceId, destList, domain);
+        if (target && target.hops <= 8) {
+          extra.push({ unitId: unit.id, targetProvinceId: target.targetId });
+        }
       }
     }
   }

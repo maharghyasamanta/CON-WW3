@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_BOT_ASSIGNMENTS } from './game/ai';
 import { tacticalAudio } from './game/audio';
 import {
+  appendWaypointOrder,
   assignOfficer,
   buyMarketResource,
   clearCampaignSave,
@@ -25,6 +26,7 @@ import {
   startRecruiting,
   startResearch,
   stepSimulation,
+  stopUnitOrder,
   toggleArmyBoost,
 } from './game/engine';
 import {
@@ -56,7 +58,7 @@ import {
   UnitType,
 } from './game/types';
 import { AdminModal } from './components/AdminModal';
-import { ArmyBar } from './components/ArmyBar';
+import { ArmyBar, ArmyCommandMode } from './components/ArmyBar';
 import { CommandDrawers } from './components/CommandDrawers';
 import { GameModals } from './components/GameModals';
 import { ActiveDrawer, HudOverlay } from './components/HudOverlay';
@@ -97,6 +99,10 @@ export default function App() {
   const [artStyle, setArtStyle] = useState<MapArtStyle>(() => loadMapArtStyle());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
+  const [commandMode, setCommandMode] = useState<ArmyCommandMode>('default');
+  const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
+  const selectedIdsRef = useRef<string[]>([]);
+  selectedIdsRef.current = selectedUnitIds;
   const [toast, setToast] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number; seq: number } | null>(
     null
@@ -265,7 +271,9 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
-        if (activeDrawer !== 'none') {
+        if (commandMode !== 'default') {
+          setCommandMode('default');
+        } else if (activeDrawer !== 'none') {
           setActiveDrawer('none');
         } else if (st.phase === 'playing') {
           st.phase = 'paused';
@@ -314,13 +322,15 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeDrawer, startNewCampaign, syncUi]);
+  }, [activeDrawer, commandMode, startNewCampaign, syncUi]);
 
   const handleSelectProvince = useCallback(
     (provinceId: string) => {
       const st = stateRef.current;
       st.selectedProvinceId = provinceId;
       st.selectedUnitId = null;
+      setSelectedUnitIds([]);
+      setCommandMode('default');
       tacticalAudio.playSelect();
       syncUi();
     },
@@ -328,23 +338,165 @@ export default function App() {
   );
 
   const handleSelectUnit = useCallback(
-    (unitId: string) => {
+    (unitId: string, opts?: { additive?: boolean; selectStack?: boolean }) => {
       const st = stateRef.current;
-      const unit = st.units.find((u) => u.id === unitId);
+      const unit = st.units.find((u) => u.id === unitId && u.hp > 0);
       if (!unit) return;
-      st.selectedUnitId = unitId;
-      st.selectedProvinceId = unit.provinceId;
+
+      let nextIds: string[];
+      if (opts?.additive && unit.owner === st.playerFaction) {
+        const cur = selectedIdsRef.current.filter((id) =>
+          st.units.some((u) => u.id === id && u.hp > 0 && u.owner === st.playerFaction)
+        );
+        if (cur.includes(unitId)) {
+          nextIds = cur.filter((id) => id !== unitId);
+        } else {
+          nextIds = [...cur, unitId];
+        }
+      } else if (opts?.selectStack && unit.owner === st.playerFaction && !unit.toProvinceId) {
+        nextIds = st.units
+          .filter(
+            (u) =>
+              u.hp > 0 &&
+              u.owner === st.playerFaction &&
+              u.provinceId === unit.provinceId &&
+              !u.toProvinceId
+          )
+          .map((u) => u.id);
+      } else {
+        nextIds = [unitId];
+      }
+
+      if (nextIds.length === 0) {
+        st.selectedUnitId = null;
+        setSelectedUnitIds([]);
+      } else {
+        st.selectedUnitId = nextIds[0];
+        st.selectedProvinceId = unit.provinceId;
+        setSelectedUnitIds(nextIds);
+      }
+      setCommandMode('default');
       tacticalAudio.playSelect();
       syncUi();
     },
     [syncUi]
   );
 
+  const handleSelectStack = useCallback(
+    (unitIds: string[]) => {
+      const st = stateRef.current;
+      const valid = unitIds.filter((id) => st.units.some((u) => u.id === id && u.hp > 0));
+      if (valid.length === 0) return;
+      st.selectedUnitId = valid[0];
+      setSelectedUnitIds(valid);
+      setCommandMode('default');
+      tacticalAudio.playSelect();
+      showToast(`Selected ${valid.length} unit${valid.length === 1 ? '' : 's'}`);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleRemoveFromSelection = useCallback(
+    (unitId: string) => {
+      const next = selectedIdsRef.current.filter((id) => id !== unitId);
+      setSelectedUnitIds(next);
+      stateRef.current.selectedUnitId = next[0] ?? null;
+      syncUi();
+    },
+    [syncUi]
+  );
+
+  const handleOrderMoveMany = useCallback(
+    (unitIds: string[], targetProvinceId: string) => {
+      let okCount = 0;
+      let lastMsg = '';
+      for (const id of unitIds) {
+        const res = issueMoveOrder(stateRef.current, id, targetProvinceId);
+        if (res.ok) okCount += 1;
+        lastMsg = res.message;
+      }
+      if (okCount > 0) tacticalAudio.playDeploy();
+      showToast(
+        unitIds.length > 1
+          ? `Dispatched ${okCount}/${unitIds.length} units to ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}`
+          : lastMsg
+      );
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
   const handleOrderMove = useCallback(
     (unitId: string, targetProvinceId: string) => {
-      const res = issueMoveOrder(stateRef.current, unitId, targetProvinceId);
-      if (res.ok) tacticalAudio.playDeploy();
-      showToast(res.message);
+      const ids = selectedIdsRef.current.includes(unitId) ? selectedIdsRef.current : [unitId];
+      handleOrderMoveMany(ids, targetProvinceId);
+    },
+    [handleOrderMoveMany]
+  );
+
+  const handleAppendWaypoint = useCallback(
+    (unitId: string, targetProvinceId: string) => {
+      const ids = selectedIdsRef.current.includes(unitId) ? selectedIdsRef.current : [unitId];
+      let okCount = 0;
+      let lastMsg = '';
+      for (const id of ids) {
+        const res = appendWaypointOrder(
+          stateRef.current,
+          id,
+          targetProvinceId,
+          stateRef.current.playerFaction
+        );
+        if (res.ok) okCount += 1;
+        lastMsg = res.message;
+      }
+      if (okCount > 0) tacticalAudio.playDeploy();
+      showToast(
+        ids.length > 1
+          ? `Waypoint queued for ${okCount}/${ids.length} units`
+          : lastMsg
+      );
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleStopUnits = useCallback(
+    (unitIds: string[]) => {
+      let okCount = 0;
+      let lastMsg = '';
+      for (const id of unitIds) {
+        const res = stopUnitOrder(stateRef.current, id, stateRef.current.playerFaction);
+        if (res.ok) okCount += 1;
+        lastMsg = res.message;
+      }
+      if (okCount > 0) tacticalAudio.playSelect();
+      showToast(unitIds.length > 1 ? `Halted ${okCount} units` : lastMsg);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleOrderAttackMany = useCallback(
+    (unitIds: string[], targetProvinceId: string) => {
+      let okCount = 0;
+      let lastMsg = '';
+      for (const id of unitIds) {
+        const res = issueAttackOrder(
+          stateRef.current,
+          stateRef.current.playerFaction,
+          id,
+          targetProvinceId
+        );
+        if (res.ok) okCount += 1;
+        lastMsg = res.message;
+      }
+      if (okCount > 0) tacticalAudio.playAlert();
+      showToast(
+        unitIds.length > 1
+          ? `${okCount}/${unitIds.length} units ordered to attack ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}`
+          : lastMsg
+      );
       syncUi();
     },
     [showToast, syncUi]
@@ -352,17 +504,10 @@ export default function App() {
 
   const handleOrderAttack = useCallback(
     (unitId: string, targetProvinceId: string) => {
-      const res = issueAttackOrder(
-        stateRef.current,
-        stateRef.current.playerFaction,
-        unitId,
-        targetProvinceId
-      );
-      if (res.ok) tacticalAudio.playAlert();
-      showToast(res.message);
-      syncUi();
+      const ids = selectedIdsRef.current.includes(unitId) ? selectedIdsRef.current : [unitId];
+      handleOrderAttackMany(ids, targetProvinceId);
     },
-    [showToast, syncUi]
+    [handleOrderAttackMany]
   );
 
   const handleSplitArmy = useCallback(
@@ -375,26 +520,38 @@ export default function App() {
     [showToast, syncUi]
   );
 
-  const handleSetLoadout = useCallback(
-    (unitId: string, loadout: LoadoutId) => {
-      const res = setArmyLoadout(
-        stateRef.current,
-        stateRef.current.playerFaction,
-        unitId,
-        loadout
-      );
-      if (res.ok) tacticalAudio.playSelect();
-      showToast(res.message);
+  const handleSetLoadoutMany = useCallback(
+    (unitIds: string[], loadout: LoadoutId) => {
+      let okCount = 0;
+      let lastMsg = '';
+      for (const id of unitIds) {
+        const res = setArmyLoadout(
+          stateRef.current,
+          stateRef.current.playerFaction,
+          id,
+          loadout
+        );
+        if (res.ok) okCount += 1;
+        lastMsg = res.message;
+      }
+      if (okCount > 0) tacticalAudio.playSelect();
+      showToast(unitIds.length > 1 ? `Updated loadout for ${okCount} units` : lastMsg);
       syncUi();
     },
     [showToast, syncUi]
   );
 
-  const handleToggleBoost = useCallback(
-    (unitId: string) => {
-      const res = toggleArmyBoost(stateRef.current, stateRef.current.playerFaction, unitId);
-      if (res.ok) tacticalAudio.playSelect();
-      showToast(res.message);
+  const handleToggleBoostMany = useCallback(
+    (unitIds: string[]) => {
+      let okCount = 0;
+      let lastMsg = '';
+      for (const id of unitIds) {
+        const res = toggleArmyBoost(stateRef.current, stateRef.current.playerFaction, id);
+        if (res.ok) okCount += 1;
+        lastMsg = res.message;
+      }
+      if (okCount > 0) tacticalAudio.playSelect();
+      showToast(unitIds.length > 1 ? `Toggled Boost on ${okCount} units` : lastMsg);
       syncUi();
     },
     [showToast, syncUi]
@@ -638,9 +795,15 @@ export default function App() {
   );
 
   const gameState = stateRef.current;
-  const selectedUnit = gameState.selectedUnitId
-    ? gameState.units.find((u) => u.id === gameState.selectedUnitId && u.hp > 0) ?? null
-    : null;
+  const activeSelectedIds =
+    selectedUnitIds.length > 0
+      ? selectedUnitIds
+      : gameState.selectedUnitId
+        ? [gameState.selectedUnitId]
+        : [];
+  const selectedUnits = activeSelectedIds
+    .map((id) => gameState.units.find((u) => u.id === id && u.hp > 0))
+    .filter((u): u is NonNullable<typeof u> => Boolean(u));
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#aad3df]">
@@ -675,9 +838,14 @@ export default function App() {
           <TheaterCanvas
             stateRef={stateRef}
             artStyle={artStyle}
+            commandMode={commandMode}
+            selectedUnitIds={activeSelectedIds}
             onSelectProvince={handleSelectProvince}
             onSelectUnit={handleSelectUnit}
             onOrderUnitMove={handleOrderMove}
+            onOrderUnitAttack={handleOrderAttack}
+            onAppendWaypoint={handleAppendWaypoint}
+            onClearCommandMode={() => setCommandMode('default')}
             focusTarget={focusTarget}
             hasRightPanel={Boolean(gameState.selectedProvinceId)}
           />
@@ -717,6 +885,7 @@ export default function App() {
           <ProvincePanel
             gameState={gameState}
             provinceId={gameState.selectedProvinceId}
+            selectedUnitIds={activeSelectedIds}
             onClose={() => {
               stateRef.current.selectedProvinceId = null;
               syncUi();
@@ -724,6 +893,7 @@ export default function App() {
             onRecruit={handleRecruit}
             onBuild={handleBuild}
             onSelectUnit={handleSelectUnit}
+            onSelectStack={handleSelectStack}
             onStackMove={handleOrderStackMove}
             onSetRallyPoint={handleSetRallyPoint}
             onLaunchMissile={handleLaunchMissile}
@@ -744,23 +914,33 @@ export default function App() {
             onRecallSpy={handleRecallSpy}
           />
 
-          {/* Bottom-Left Army Control Bar (hidden if left drawer is open to prevent overlap) */}
-          {selectedUnit &&
+          {/* Bottom Tactical Army Command Bar (supports multi-unit Combined Task Forces) */}
+          {selectedUnits.length > 0 &&
             (activeDrawer === 'none' ||
               activeDrawer === 'admin' ||
               activeDrawer === 'research') && (
               <ArmyBar
                 gameState={gameState}
-                unit={selectedUnit}
+                units={selectedUnits}
+                artStyle={artStyle}
+                hasRightPanel={Boolean(gameState.selectedProvinceId)}
+                commandMode={commandMode}
+                onChangeCommandMode={setCommandMode}
                 onClose={() => {
                   stateRef.current.selectedUnitId = null;
+                  setSelectedUnitIds([]);
+                  setCommandMode('default');
                   syncUi();
                 }}
-                onIssueMove={handleOrderMove}
-                onIssueAttack={handleOrderAttack}
+                onRemoveFromSelection={handleRemoveFromSelection}
+                onIsolateUnit={(uid) => handleSelectUnit(uid)}
+                onSelectStack={handleSelectStack}
+                onIssueMove={handleOrderMoveMany}
+                onIssueAttack={handleOrderAttackMany}
+                onStopUnits={handleStopUnits}
                 onSplitArmy={handleSplitArmy}
-                onSetLoadout={handleSetLoadout}
-                onToggleBoost={handleToggleBoost}
+                onSetLoadout={handleSetLoadoutMany}
+                onToggleBoost={handleToggleBoostMany}
                 onFocusProvince={handleFocusProvince}
               />
             )}

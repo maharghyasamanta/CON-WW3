@@ -22,6 +22,7 @@ import {
   buyMarketResource,
   createInitialGameState,
   deploySpyMission,
+  dispatchImmediateCoalitionRelief,
   issueAttackOrder,
   issueMoveOrder,
   issueStackMoveOrder,
@@ -39,6 +40,8 @@ import {
   startRecruiting,
   startResearch,
   stepSimulation,
+  stopUnitOrder,
+  appendWaypointOrder,
   toggleArmyBoost,
 } from './engine';
 import { runBotTournament, runHeadlessMatch } from './headless';
@@ -888,3 +891,90 @@ test('Stage U6: 8 Strategic Focuses cover all doctrines/coasts and bots exercise
   const stageLate = determineAiStage(lateView, mem);
   assert.notEqual(stageLate, 'open');
 });
+
+test('Army commands: multi-hop waypoint chaining and stop order', () => {
+  const state = createInitialGameState('india', 'CmdTest');
+  const unit = state.units.find((u) => u.owner === 'india' && u.provinceId === 'ind_delhi' && !u.toProvinceId);
+  assert.ok(unit, 'expected stationary Delhi unit');
+
+  const wp1 = appendWaypointOrder(state, unit.id, 'ind_rajasthan', 'india');
+  assert.equal(wp1.ok, true);
+  assert.equal(unit.toProvinceId, 'ind_rajasthan');
+
+  const wp2 = appendWaypointOrder(state, unit.id, 'ind_up', 'india');
+  assert.equal(wp2.ok, true);
+  assert.ok(unit.path.includes('ind_up'));
+
+  const stop = stopUnitOrder(state, unit.id, 'india');
+  assert.equal(stop.ok, true);
+  assert.equal(unit.toProvinceId, null);
+  assert.equal(unit.path.length, 0);
+});
+
+test('Coalition aid: allies dispatch armies to help attacked coalition members and preserve player control', () => {
+  const state = createInitialGameState('india', 'CoalitionAid');
+  state.phase = 'playing';
+  for (const n of Object.values(state.nations)) n.aiTimer = 9999;
+
+  // Ally India (player) with Nepal (AI)
+  state.nations.india.diplomacy.nepal = 'coalition';
+  state.nations.nepal.diplomacy.india = 'coalition';
+  state.nations.india.relations.nepal = 85;
+  state.nations.nepal.relations.india = 85;
+  state.nations.india.diplomacy.china = 'peace';
+  state.nations.china.diplomacy.india = 'peace';
+  state.nations.nepal.diplomacy.china = 'peace';
+  state.nations.china.diplomacy.nepal = 'peace';
+
+  // Ensure Nepal has 2 spare healthy land units (so 1 can guard capital and 1 dispatches to reinforce India)
+  const template = state.units.find((u) => u.owner === 'india' && u.type === 'infantry')!;
+  state.units = [
+    { ...template, id: 'ind_guard', owner: 'india', provinceId: 'ind_delhi', toProvinceId: null, path: [], hp: 95, maxHp: 95 },
+    { ...template, id: 'npl_cap_guard', owner: 'nepal', provinceId: 'npl_kathmandu', toProvinceId: null, path: [], hp: 95, maxHp: 95 },
+    { ...template, id: 'npl_relief', owner: 'nepal', provinceId: 'npl_west', toProvinceId: null, path: [], hp: 95, maxHp: 95 },
+    { ...template, id: 'chn_raider', owner: 'china', provinceId: 'ind_up', toProvinceId: null, path: [], hp: 95, maxHp: 95 },
+  ];
+  state.provinces.ind_up.underAttackTimer = 4.0;
+
+  // China declares war on India -> Nepal must declare war AND dispatch relief army to India
+  const warRes = setDiplomacy(state, 'china', 'india', 'war');
+  assert.equal(warRes.ok, true);
+  assert.equal(state.nations.nepal.diplomacy.china, 'war');
+
+  const nplReliefUnit = state.units.find((u) => u.id === 'npl_relief')!;
+  assert.ok(nplReliefUnit.toProvinceId, 'Nepal relief unit must be dispatched immediately to help India');
+  const finalDest =
+    nplReliefUnit.path.length > 0 ? nplReliefUnit.path[nplReliefUnit.path.length - 1] : nplReliefUnit.toProvinceId;
+  assert.equal(state.provinces[finalDest!].owner, 'india', 'Relief unit destination must be an Indian province');
+  assert.ok(
+    state.events.some((e) => e.text.includes('COALITION AID:') && e.text.includes('Nepal')),
+    'COALITION AID event must be emitted'
+  );
+
+  // Human player's unit must never be auto-dispatched
+  const playerAuto = dispatchImmediateCoalitionRelief(state, 'india', 'nepal', 'china');
+  assert.equal(playerAuto.length, 0);
+
+  // Verify AI hourly turn dispatches coalition partner forces to defend attacked ally (even if strategy would keep them idle)
+  const state2 = createInitialGameState('pakistan', 'CoalitionAidAI');
+  state2.phase = 'playing';
+  state2.nations.nepal.diplomacy.india = 'coalition';
+  state2.nations.india.diplomacy.nepal = 'coalition';
+  state2.nations.nepal.diplomacy.china = 'war';
+  state2.nations.china.diplomacy.nepal = 'war';
+  state2.nations.india.diplomacy.china = 'war';
+  state2.nations.china.diplomacy.india = 'war';
+  state2.units = [
+    { ...template, id: 'ind_def', owner: 'india', provinceId: 'ind_up', toProvinceId: null, path: [], hp: 90, maxHp: 95 },
+    { ...template, id: 'chn_inv', owner: 'china', provinceId: 'ind_up', toProvinceId: null, path: [], hp: 95, maxHp: 95 },
+    { ...template, id: 'npl_h1', owner: 'nepal', provinceId: 'npl_kathmandu', toProvinceId: null, path: [], hp: 95, maxHp: 95 },
+    { ...template, id: 'npl_h2', owner: 'nepal', provinceId: 'npl_west', toProvinceId: null, path: [], hp: 95, maxHp: 95 },
+  ];
+  state2.provinces.ind_up.underAttackTimer = 4.0;
+  const aiMoves = computeAiActions(state2, 'nepal', () => 0.5).filter((a) => a.kind === 'move');
+  assert.ok(
+    aiMoves.some((m) => m.targetProvinceId === 'ind_up'),
+    'AI coalition ally must dispatch an army move to reinforce the attacked ally province'
+  );
+});
+

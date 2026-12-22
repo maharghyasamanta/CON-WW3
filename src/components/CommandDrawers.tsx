@@ -479,7 +479,7 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                   />
                 </div>
                 <p className="text-[11px] text-emerald-900">
-                  Coalition mutual defense: partners cannot attack each other, automatically declare war on anyone attacking an ally, share radar visibility, and heal at 50% hospital rate in allied cities.
+                  Coalition mutual defense: partners cannot attack each other, automatically declare war on anyone attacking an ally, send armies to reinforce allies under attack, share radar visibility, and heal at 50% hospital rate in allied cities.
                 </p>
               </div>
 
@@ -487,22 +487,42 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                 <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <Users className="h-3.5 w-3.5" /> Active Partners ({members.length})
                 </div>
-                {members.map((fid) => (
-                  <div
-                    key={fid}
-                    className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2"
-                  >
-                    <div className="flex items-center gap-2">
-                      <NationFlag factionId={fid} size="sm" />
-                      <span className="font-semibold text-slate-900">
-                        {getFactionDef(fid).name}
+                {members.map((fid) => {
+                  const reinforcingCount =
+                    fid === gameState.playerFaction
+                      ? 0
+                      : gameState.units.filter((u) => {
+                          if (u.owner !== fid || u.hp <= 0) return false;
+                          const finalDestId =
+                            u.path && u.path.length > 0
+                              ? u.path[u.path.length - 1]
+                              : u.toProvinceId ?? u.provinceId;
+                          return gameState.provinces[finalDestId]?.owner === gameState.playerFaction;
+                        }).length;
+                  return (
+                    <div
+                      key={fid}
+                      className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <NationFlag factionId={fid} size="sm" />
+                        <div>
+                          <div className="font-semibold text-slate-900">
+                            {getFactionDef(fid).name}
+                          </div>
+                          {reinforcingCount > 0 && (
+                            <div className="text-[10px] font-semibold text-emerald-700">
+                              {reinforcingCount} army unit{reinforcingCount > 1 ? 's' : ''} reinforcing you
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span className="font-mono-nums font-bold text-emerald-700">
+                        {getVictoryPoints(gameState, fid)} VP
                       </span>
                     </div>
-                    <span className="font-mono-nums font-bold text-emerald-700">
-                      {getVictoryPoints(gameState, fid)} VP
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="space-y-1.5 border-t border-slate-200 pt-3">

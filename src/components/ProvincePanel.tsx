@@ -39,10 +39,12 @@ import { BuildingType, GameState, MissileKind, UnitType } from '../game/types';
 interface ProvincePanelProps {
   gameState: GameState;
   provinceId: string | null;
+  selectedUnitIds?: string[];
   onClose: () => void;
   onRecruit: (provinceId: string, unitType: UnitType) => void;
   onBuild: (provinceId: string, buildingType: BuildingType) => void;
-  onSelectUnit: (unitId: string) => void;
+  onSelectUnit: (unitId: string, opts?: { additive?: boolean; selectStack?: boolean }) => void;
+  onSelectStack?: (unitIds: string[]) => void;
   onStackMove: (sourceProvinceId: string, targetProvinceId: string) => void;
   onSetRallyPoint: (provinceId: string, rallyProvinceId: string | null) => void;
   onLaunchMissile: (
@@ -64,10 +66,12 @@ const MISSILE_KINDS: MissileKind[] = [
 export const ProvincePanel: React.FC<ProvincePanelProps> = ({
   gameState,
   provinceId,
+  selectedUnitIds = [],
   onClose,
   onRecruit,
   onBuild,
   onSelectUnit,
+  onSelectStack,
   onStackMove,
   onSetRallyPoint,
   onLaunchMissile,
@@ -241,10 +245,19 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
 
         {/* Garrison & March Stack */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <Users className="h-3.5 w-3.5" /> Stationed Forces ({unitsHere.length})
             </span>
+            {friendlyStationary.length >= 2 && onSelectStack && (
+              <button
+                type="button"
+                onClick={() => onSelectStack(friendlyStationary.map((u) => u.id))}
+                className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+              >
+                Select All ({friendlyStationary.length})
+              </button>
+            )}
           </div>
           {unitsHere.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 px-3 py-2 text-[11px] text-slate-400">
@@ -254,33 +267,59 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
             <div className="space-y-1">
               {unitsHere.map((u) => {
                 const uOwner = getFactionDef(u.owner);
+                const isSelected =
+                  gameState.selectedUnitId === u.id || selectedUnitIds.includes(u.id);
+                const canToggle = u.owner === gameState.playerFaction;
                 return (
-                  <button
+                  <div
                     key={u.id}
-                    type="button"
-                    onClick={() => onSelectUnit(u.id)}
-                    className={`flex w-full items-center justify-between rounded-xl border px-2.5 py-2 text-left transition cursor-pointer ${
-                      gameState.selectedUnitId === u.id
+                    className={`flex w-full items-center gap-1 rounded-xl border px-2 py-1.5 transition ${
+                      isSelected
                         ? 'border-blue-600 bg-blue-50'
                         : 'border-slate-200 bg-white hover:border-blue-300'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="h-2.5 w-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: uOwner.color }}
-                        />
-                        <span className="truncate font-semibold text-slate-900">{u.name}</span>
-                        <span className="font-mono-nums text-[10px] font-bold text-slate-500">
-                          x{u.size}
-                        </span>
+                    {canToggle && (
+                      <button
+                        type="button"
+                        aria-label={`${isSelected ? 'Deselect' : 'Add'} ${u.name}`}
+                        aria-pressed={isSelected}
+                        onClick={() => onSelectUnit(u.id, { additive: true })}
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold cursor-pointer ${
+                          isSelected
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-300 bg-white text-slate-400 hover:border-blue-400 hover:text-blue-600'
+                        }`}
+                      >
+                        {isSelected ? '✓' : '+'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        onSelectUnit(u.id, {
+                          additive: e.shiftKey || e.ctrlKey || e.metaKey,
+                        })
+                      }
+                      className="flex flex-1 min-w-0 items-center justify-between text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: uOwner.color }}
+                          />
+                          <span className="truncate font-semibold text-slate-900">{u.name}</span>
+                          <span className="font-mono-nums text-[10px] font-bold text-slate-500">
+                            x{u.size}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <span className="font-mono-nums text-[11px] font-semibold text-slate-600">
-                      {Math.ceil(u.hp)} HP
-                    </span>
-                  </button>
+                      <span className="font-mono-nums text-[11px] font-semibold text-slate-600 pl-2">
+                        {Math.ceil(u.hp)} HP
+                      </span>
+                    </button>
+                  </div>
                 );
               })}
             </div>

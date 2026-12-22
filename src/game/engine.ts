@@ -188,6 +188,113 @@ function spawnUnit(
   return unit;
 }
 
+export function dispatchImmediateCoalitionRelief(
+  state: GameState,
+  allyId: FactionId,
+  defenderId: FactionId,
+  attackerId: FactionId,
+  hooks?: SimEventHooks
+): string[] {
+  if (allyId === defenderId || allyId === attackerId) return [];
+  if (state.gameMode !== 'spectator' && allyId === state.playerFaction) return [];
+
+  const defenderProvs = Object.values(state.provinces).filter(
+    (p) => p.owner === defenderId && !PROVINCE_MAP[p.id]?.isSea
+  );
+  if (defenderProvs.length === 0) return [];
+
+  const isHostilePresent = (provId: string) =>
+    state.units.some((u) => u.hp > 0 && u.provinceId === provId && u.owner === attackerId);
+
+  const urgentTargets = defenderProvs
+    .filter((p) => p.underAttackTimer > 0 || isHostilePresent(p.id))
+    .sort((a, b) => Number(Boolean(PROVINCE_MAP[b.id]?.isCapital)) - Number(Boolean(PROVINCE_MAP[a.id]?.isCapital)) || (PROVINCE_MAP[b.id]?.vpValue ?? 0) - (PROVINCE_MAP[a.id]?.vpValue ?? 0));
+
+  const frontlineTargets = defenderProvs
+    .filter((p) => {
+      const def = PROVINCE_MAP[p.id];
+      if (!def) return false;
+      return def.neighbors.some((nid) => state.provinces[nid]?.owner === attackerId || isHostilePresent(nid));
+    })
+    .sort((a, b) => Number(Boolean(PROVINCE_MAP[b.id]?.isCapital)) - Number(Boolean(PROVINCE_MAP[a.id]?.isCapital)) || (PROVINCE_MAP[b.id]?.vpValue ?? 0) - (PROVINCE_MAP[a.id]?.vpValue ?? 0));
+
+  const capitalTargets = defenderProvs
+    .filter((p) => Boolean(PROVINCE_MAP[p.id]?.isCapital))
+    .sort((a, b) => (PROVINCE_MAP[b.id]?.vpValue ?? 0) - (PROVINCE_MAP[a.id]?.vpValue ?? 0));
+
+  const targetPool = urgentTargets.length > 0 ? urgentTargets : frontlineTargets.length > 0 ? frontlineTargets : capitalTargets.length > 0 ? capitalTargets : defenderProvs;
+
+  const ownCapitalId = Object.values(state.provinces).find(
+    (p) => p.owner === allyId && PROVINCE_MAP[p.id]?.isCapital
+  )?.id;
+
+  const healthyUnits = state.units.filter(
+    (u) =>
+      u.owner === allyId &&
+      u.hp > 0 &&
+      u.hp >= u.maxHp * 0.55 &&
+      !u.toProvinceId &&
+      (state.provinces[u.provinceId]?.underAttackTimer ?? 0) <= 0 &&
+      !state.units.some((e) => e.hp > 0 && e.provinceId === u.provinceId && isHostile(state, allyId, e.owner))
+  );
+  if (healthyUnits.length === 0) return [];
+
+  const capitalHealthy = ownCapitalId ? healthyUnits.filter((u) => u.provinceId === ownCapitalId) : [];
+  const reservedGuardId =
+    capitalHealthy.length >= 2 || (capitalHealthy.length === 1 && healthyUnits.length <= 2)
+      ? capitalHealthy[0].id
+      : null;
+
+  const scored = healthyUnits
+    .filter((u) => u.id !== reservedGuardId)
+    .map((u) => {
+      const domain = UNIT_DEFS[u.type].domain;
+      const maxHops = domain === 'sea' ? 6 : 8;
+      const candidates =
+        domain === 'sea'
+          ? targetPool.filter((p) => Boolean(PROVINCE_MAP[p.id]?.isCoastal))
+          : targetPool;
+      let bestTargetId: string | null = null;
+      let bestHops = Infinity;
+      for (const tp of candidates) {
+        if (tp.id === u.provinceId) continue;
+        const route = findRoute(u.provinceId, tp.id, domain);
+        if (route && route.length > 0 && route.length < bestHops && route.length <= maxHops) {
+          bestHops = route.length;
+          bestTargetId = tp.id;
+        }
+      }
+      return bestTargetId ? { unit: u, targetId: bestTargetId, hops: bestHops } : null;
+    })
+    .filter((x): x is { unit: UnitEntity; targetId: string; hops: number } => x !== null)
+    .sort((a, b) => a.hops - b.hops || b.unit.hp - a.unit.hp);
+
+  const dispatchedUnitIds: string[] = [];
+  const maxDispatch = Math.min(2, scored.length);
+  for (let i = 0; i < maxDispatch; i++) {
+    const pick = scored[i];
+    const res = issueMoveOrder(state, pick.unit.id, pick.targetId, allyId);
+    if (res.ok) {
+      dispatchedUnitIds.push(pick.unit.id);
+    }
+  }
+
+  if (dispatchedUnitIds.length > 0) {
+    const firstTarget = scored[0].targetId;
+    const provName = PROVINCE_MAP[firstTarget]?.name ?? firstTarget;
+    pushEvent(
+      state,
+      `COALITION AID: ${getFactionDef(allyId).name} dispatched ${dispatchedUnitIds.length} army unit${dispatchedUnitIds.length > 1 ? 's' : ''} to reinforce ${getFactionDef(defenderId).name} at ${provName}!`,
+      defenderId === state.playerFaction ? 'alert' : 'diplomacy',
+      firstTarget
+    );
+    if (defenderId === state.playerFaction) {
+      hooks?.onAlert?.();
+    }
+  }
+  return dispatchedUnitIds;
+}
+
 export function triggerCoalitionMutualDefense(
   state: GameState,
   attackerId: FactionId,
@@ -223,6 +330,7 @@ export function triggerCoalitionMutualDefense(
         'alert'
       );
       hooks?.onAlert?.();
+      dispatchImmediateCoalitionRelief(state, allyId, defenderId, attackerId, hooks);
     }
   }
   return joinedWar;
@@ -700,6 +808,72 @@ export function issueMoveOrder(
   return {
     ok: true,
     message: `${unit.name} ordered to ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId}`,
+  };
+}
+
+export function appendWaypointOrder(
+  state: GameState,
+  unitId: string,
+  targetProvinceId: string,
+  actingFactionId?: FactionId
+): { ok: boolean; message: string } {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit) return { ok: false, message: 'Army not found' };
+  if (actingFactionId && unit.owner !== actingFactionId) {
+    return { ok: false, message: 'Army not under your command' };
+  }
+  const domain = UNIT_DEFS[unit.type].domain;
+  const anchorId =
+    unit.path.length > 0
+      ? unit.path[unit.path.length - 1]
+      : (unit.toProvinceId ?? unit.provinceId);
+  if (anchorId === targetProvinceId) {
+    return { ok: true, message: 'Waypoint already queued' };
+  }
+  const route = findRoute(anchorId, targetProvinceId, domain);
+  if (!route || route.length === 0) {
+    return { ok: false, message: `No ${domain} route from last waypoint` };
+  }
+  if (unit.toProvinceId) {
+    unit.path = [...unit.path, ...route];
+  } else {
+    unit.fromProvinceId = unit.provinceId;
+    unit.toProvinceId = route[0];
+    unit.path = route.slice(1);
+    unit.moveProgress = 0;
+  }
+  const wpCount = (unit.toProvinceId ? 1 : 0) + unit.path.length;
+  return {
+    ok: true,
+    message: `Waypoint added: ${PROVINCE_MAP[targetProvinceId]?.name ?? targetProvinceId} (${wpCount} leg${wpCount === 1 ? '' : 's'})`,
+  };
+}
+
+export function stopUnitOrder(
+  state: GameState,
+  unitId: string,
+  actingFactionId?: FactionId
+): { ok: boolean; message: string } {
+  const unit = state.units.find((u) => u.id === unitId);
+  if (!unit) return { ok: false, message: 'Army not found' };
+  if (actingFactionId && unit.owner !== actingFactionId) {
+    return { ok: false, message: 'Army not under your command' };
+  }
+  if (!unit.toProvinceId && unit.path.length === 0) {
+    return { ok: true, message: `${unit.name} is already holding position` };
+  }
+  const holdProv = PROVINCE_MAP[unit.provinceId];
+  unit.toProvinceId = null;
+  unit.fromProvinceId = null;
+  unit.path = [];
+  unit.moveProgress = 0;
+  if (holdProv) {
+    unit.lat = holdProv.lat;
+    unit.lng = holdProv.lng;
+  }
+  return {
+    ok: true,
+    message: `${unit.name} halted at ${holdProv?.name ?? unit.provinceId}`,
   };
 }
 
@@ -1491,6 +1665,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
 
       // 1d. Fog-safe AI commanders act ONCE per game hour with error isolation
       const botRng = () => stepSeededRng(state);
+      const loggedCoalitionAidThisHour = new Set<string>();
       for (const factionId of PLAYABLE_FACTIONS) {
         if (state.gameMode !== 'spectator' && factionId === state.playerFaction) continue;
         try {
@@ -1502,7 +1677,25 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
             } else if (a.kind === 'recruit' && a.provinceId && a.unitType) {
               startRecruiting(state, factionId, a.provinceId, a.unitType);
             } else if (a.kind === 'move' && a.unitId && a.targetProvinceId) {
-              issueMoveOrder(state, a.unitId, a.targetProvinceId, factionId);
+              const destProv = state.provinces[a.targetProvinceId];
+              const moved = issueMoveOrder(state, a.unitId, a.targetProvinceId, factionId);
+              if (
+                moved.ok &&
+                destProv &&
+                destProv.owner !== factionId &&
+                areCoalitionAllies(state, factionId, destProv.owner) &&
+                destProv.owner === state.playerFaction &&
+                !loggedCoalitionAidThisHour.has(`${factionId}:${destProv.id}`)
+              ) {
+                loggedCoalitionAidThisHour.add(`${factionId}:${destProv.id}`);
+                const unitObj = state.units.find((u) => u.id === a.unitId);
+                pushEvent(
+                  state,
+                  `COALITION AID: ${getFactionDef(factionId).name} sent ${unitObj?.name ?? 'forces'} to reinforce ${PROVINCE_MAP[destProv.id]?.name ?? destProv.id}.`,
+                  'diplomacy',
+                  destProv.id
+                );
+              }
             } else if (a.kind === 'diplomacy' && a.targetFactionId && a.diplomacyStatus) {
               setDiplomacy(state, factionId, a.targetFactionId, a.diplomacyStatus, hooks);
             } else if (a.kind === 'tribute' && a.targetFactionId) {
