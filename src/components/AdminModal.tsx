@@ -15,6 +15,7 @@ import {
   PROVINCE_DEFS,
   PROVINCE_MAP,
   RESOURCE_META,
+  TERRAIN_MODIFIERS,
   UNIT_LIST,
   getFactionDef,
 } from '../game/mapData';
@@ -23,6 +24,7 @@ import {
   canRecruitUnit,
   formatDuration,
   getBuildingCost,
+  getProvinceHealingPerDay,
   getProvinceIncomePerHour,
 } from '../game/rules';
 import { BuildingType, GameState, TradeableResourceKey, UnitType } from '../game/types';
@@ -249,8 +251,12 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                                 {def.name}
                               </span>
                             </button>
-                            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
                               <span>Morale {Math.round(pState.hp)}%</span>
+                              <span>· {TERRAIN_MODIFIERS[def.terrain ?? 'plains'].label}</span>
+                              <span>
+                                · +{Math.round(getProvinceHealingPerDay(gameState, pState, gameState.playerFaction, 'land'))} HP/d
+                              </span>
                               {pState.rallyProvinceId && (
                                 <span className="font-semibold text-blue-600">
                                   · Rally → {PROVINCE_MAP[pState.rallyProvinceId]?.name}

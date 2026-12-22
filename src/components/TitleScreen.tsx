@@ -1,8 +1,16 @@
 import React from 'react';
 import { Bot, Compass, Eye, Play, RotateCcw, Settings, Swords } from 'lucide-react';
 import { BOT_STRATEGY_LIST } from '../game/ai';
-import { ARENA_LIST, COUNTRY_LIST, DEFAULT_ARENA_ID, getFactionDef } from '../game/mapData';
-import { ArenaId, BotStrategyId, FactionId, GameSpeed } from '../game/types';
+import {
+  ARENA_LIST,
+  COUNTRY_LIST,
+  DEFAULT_ARENA_ID,
+  DOCTRINE_CONFIG,
+  DOCTRINE_LIST,
+  TECH_MAP,
+  getFactionDef,
+} from '../game/mapData';
+import { ArenaId, BotStrategyId, FactionId, GameSpeed, MilitaryDoctrine } from '../game/types';
 import { NationFlag } from './NationFlag';
 
 interface TitleScreenProps {
@@ -11,6 +19,7 @@ interface TitleScreenProps {
   gameMode: 'campaign' | 'spectator';
   seedInput: number;
   botAssignments: Partial<Record<FactionId, BotStrategyId>>;
+  doctrineAssignments: Partial<Record<FactionId, MilitaryDoctrine>>;
   commanderName: string;
   hasSavedCampaign: boolean;
   onSelectFaction: (faction: FactionId) => void;
@@ -18,6 +27,7 @@ interface TitleScreenProps {
   onSetGameMode: (mode: 'campaign' | 'spectator') => void;
   onSetSeed: (seed: number) => void;
   onSetBotAssignment: (faction: FactionId, botId: BotStrategyId) => void;
+  onSetDoctrineAssignment: (faction: FactionId, doctrine: MilitaryDoctrine) => void;
   onChangeCommander: (name: string) => void;
   onStartCampaign: (speed: GameSpeed) => void;
   onResumeCampaign: () => void;
@@ -30,6 +40,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   gameMode,
   seedInput,
   botAssignments,
+  doctrineAssignments,
   commanderName,
   hasSavedCampaign,
   onSelectFaction,
@@ -37,12 +48,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onSetGameMode,
   onSetSeed,
   onSetBotAssignment,
+  onSetDoctrineAssignment,
   onChangeCommander,
   onStartCampaign,
   onResumeCampaign,
   onOpenSettings,
 }) => {
   const chosenDef = getFactionDef(selectedFaction);
+  const chosenDoctrine: MilitaryDoctrine =
+    doctrineAssignments[selectedFaction] ?? chosenDef.militaryDoctrine ?? 'european';
+  const chosenDoctrineDef = DOCTRINE_CONFIG[chosenDoctrine];
   const chosenArena = ARENA_LIST.find((a) => a.id === selectedArenaId) ?? ARENA_LIST[0];
 
   return (
@@ -131,27 +146,48 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-2">
                 {COUNTRY_LIST.map((f) => {
                   const active = selectedFaction === f.id;
+                  const doc: MilitaryDoctrine =
+                    doctrineAssignments[f.id] ?? f.militaryDoctrine ?? 'european';
                   return (
-                    <button
+                    <div
                       key={f.id}
-                      type="button"
-                      onClick={() => onSelectFaction(f.id)}
-                      className={`flex items-center gap-2.5 rounded-2xl border p-3 text-left transition cursor-pointer ${
+                      className={`flex items-center justify-between gap-2 rounded-2xl border p-2.5 transition ${
                         active
                           ? 'border-blue-600 bg-blue-50/75 ring-2 ring-blue-600/20'
                           : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
                       }`}
                     >
-                      <NationFlag factionId={f.id} size="md" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-bold text-slate-900">
-                          {f.name}
+                      <button
+                        type="button"
+                        onClick={() => onSelectFaction(f.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <NationFlag factionId={f.id} size="md" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-bold text-slate-900">
+                            {f.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 capitalize">
+                            {f.initialForceTier ?? 'regional'} · {f.doctrine ?? 'balanced'}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 capitalize">
-                          {f.initialForceTier ?? 'regional'} power · {f.doctrine ?? 'balanced'}
-                        </div>
-                      </div>
-                    </button>
+                      </button>
+
+                      <select
+                        aria-label={`Doctrine for ${f.name}`}
+                        value={doc}
+                        onChange={(e) =>
+                          onSetDoctrineAssignment(f.id, e.target.value as MilitaryDoctrine)
+                        }
+                        className="shrink-0 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[10.5px] font-semibold text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
+                      >
+                        {DOCTRINE_LIST.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   );
                 })}
               </div>
@@ -159,10 +195,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <div className="grid max-h-[340px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
                 {COUNTRY_LIST.map((f) => {
                   const assigned = botAssignments[f.id] ?? 'standard';
+                  const doc: MilitaryDoctrine =
+                    doctrineAssignments[f.id] ?? f.militaryDoctrine ?? 'european';
                   return (
                     <div
                       key={f.id}
-                      className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 ${
+                      className={`flex items-center justify-between gap-1.5 rounded-xl border p-2 ${
                         selectedFaction === f.id
                           ? 'border-blue-500 bg-blue-50/60'
                           : 'border-slate-200 bg-slate-50/60'
@@ -171,7 +209,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       <button
                         type="button"
                         onClick={() => onSelectFaction(f.id)}
-                        className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                        className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
                       >
                         <NationFlag factionId={f.id} size="sm" />
                         <span className="truncate text-xs font-bold text-slate-900">
@@ -179,20 +217,36 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         </span>
                       </button>
 
-                      <select
-                        aria-label={`Bot for ${f.name}`}
-                        value={assigned}
-                        onChange={(e) =>
-                          onSetBotAssignment(f.id, e.target.value as BotStrategyId)
-                        }
-                        className="max-w-[148px] rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 outline-none focus:border-blue-500"
-                      >
-                        {BOT_STRATEGY_LIST.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <select
+                          aria-label={`Doctrine for ${f.name}`}
+                          value={doc}
+                          onChange={(e) =>
+                            onSetDoctrineAssignment(f.id, e.target.value as MilitaryDoctrine)
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[10px] font-semibold text-slate-700 outline-none focus:border-blue-500"
+                        >
+                          {DOCTRINE_LIST.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.shortLabel}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label={`Bot for ${f.name}`}
+                          value={assigned}
+                          onChange={(e) =>
+                            onSetBotAssignment(f.id, e.target.value as BotStrategyId)
+                          }
+                          className="max-w-[116px] rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[10.5px] font-medium text-slate-800 outline-none focus:border-blue-500"
+                        >
+                          {BOT_STRATEGY_LIST.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   );
                 })}
@@ -200,7 +254,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             )}
           </div>
 
-          {/* Right 5 Cols: Nation Dossier, Arena Pace, Seed, Launch */}
+          {/* Right 5 Cols: Nation Dossier, Doctrine, Arena Pace, Seed, Launch */}
           <div className="lg:col-span-5 flex flex-col justify-between space-y-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-5">
             <div className="space-y-4">
               {/* Selected Country Preview */}
@@ -213,6 +267,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
                     {chosenDef.description}
                   </p>
+                </div>
+              </div>
+
+              {/* Active Military Doctrine Summary */}
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Military Doctrine
+                  </span>
+                  <div className="flex gap-1">
+                    {DOCTRINE_LIST.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => onSetDoctrineAssignment(chosenDef.id, d.id)}
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition cursor-pointer ${
+                          chosenDoctrine === d.id
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {d.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="text-[11px] leading-snug text-slate-600">
+                  {chosenDoctrineDef.tagline}
+                </p>
+                <div className="flex flex-wrap gap-1">
+                  {chosenDoctrineDef.earlyTechIds.slice(0, 4).map((tid) => (
+                    <span
+                      key={tid}
+                      className="rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700"
+                    >
+                      {TECH_MAP[tid]?.name ?? tid}
+                    </span>
+                  ))}
                 </div>
               </div>
 

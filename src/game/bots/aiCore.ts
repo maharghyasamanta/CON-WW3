@@ -6,14 +6,21 @@ import {
   PROVINCE_DEFS,
   PROVINCE_MAP,
   SECONDS_PER_GAME_HOUR,
+  SPY_MISSION_DEFS,
   TECH_MAP,
+  TECH_NODES,
   UNIT_DEFS,
   createInitialMarket,
   emptyResources,
+  getDoctrineEarlyTechIds,
   getFactionDef,
+  getNationTechLevel,
+  getTechLevelCost,
+  getTechLevelSec,
 } from '../mapData';
 import { getOfficerDef } from '../officers';
 import {
+  areCoalitionAllies,
   canAfford,
   canRecruitUnit,
   canStartResearchNode,
@@ -23,11 +30,23 @@ import {
   getProvinceDistanceHops,
   getTechModifiers,
 } from '../rules';
-import { BuildingType, FactionId, GameState, MissileKind, TradeableResourceKey, UnitType } from '../types';
+import {
+  AiLifecycleStage,
+  BuildingType,
+  FactionId,
+  GameState,
+  MilitaryDoctrine,
+  MissileKind,
+  SpyMissionType,
+  StrategicFocusId,
+  TradeableResourceKey,
+  UnitType,
+} from '../types';
 import {
   AiAction,
   BotMemory,
   BotStrategy,
+  BotStrategyId,
   CountryBot,
   CountryPerception,
   CountryView,
@@ -68,7 +87,7 @@ export function computeVisibleProvinces(state: GameState, factionId: FactionId):
   if (!nation || factionId === NEUTRAL_FACTION_ID) return visible;
 
   const isFriendly = (owner: FactionId) =>
-    owner === factionId || nation.diplomacy[owner] === 'coalition';
+    owner === factionId || areCoalitionAllies(state, factionId, owner);
 
   const revealHops = (startId: string, hops: number) => {
     const queue: Array<[string, number]> = [[startId, 0]];
@@ -93,6 +112,13 @@ export function computeVisibleProvinces(state: GameState, factionId: FactionId):
     if (isFriendly(pState.owner)) {
       const aaRadar = (pState.buildings.antiair ?? 0) >= 2 ? 2 : 1;
       revealHops(pState.id, aaRadar);
+    }
+  }
+
+  // U5: Active Intelligence spy networks reveal target province + immediate neighbors through Fog of War
+  for (const spy of state.spies ?? []) {
+    if (spy.owner === factionId && spy.active && spy.type === 'intelligence') {
+      revealHops(spy.provinceId, 1);
     }
   }
 
@@ -139,6 +165,8 @@ export function buildView(
       isSea: def.isSea,
       isCoastal: Boolean(def.isCoastal),
       isCapital: Boolean(def.isCapital),
+      terrain: def.terrain ?? 'plains',
+      riverCrossings: [...(def.riverCrossings ?? [])],
       vpValue: def.vpValue,
       neighbors: [...def.neighbors],
       seaNeighbors: [...(def.seaNeighbors ?? [])],
@@ -150,6 +178,7 @@ export function buildView(
           ? Math.max(0, Math.min(100, Math.round((pState.hp / pState.maxHp) * 100)))
           : null,
       productionQueueLen: isOwn && pState ? pState.productionQueue.length : null,
+      aaCooldownSec: isVisible && pState ? (pState.aaCooldownSec ?? 0) : 0,
       underAttack: isVisible && pState ? pState.underAttackTimer > 0 : false,
     };
   }
@@ -172,6 +201,7 @@ export function buildView(
       loadout: u.loadout ?? 'standard',
       toProvinceId: u.toProvinceId,
       vetRank: u.vetRank,
+      aaCooldownSec: u.aaCooldownSec ?? 0,
     };
 
     if (u.owner === factionId) {
@@ -181,8 +211,7 @@ export function buildView(
 
     if (!visibleProvinceIds.has(u.provinceId)) continue;
 
-    // Stealth units in visible non-own provinces only spotted if own/coalition occupies adjacent tactical sensor
-    if (nation && nation.diplomacy[u.owner] === 'coalition') {
+    if (areCoalitionAllies(state, factionId, u.owner)) {
       visibleAllyUnits.push(perceived);
     } else {
       visibleEnemyUnits.push(perceived);
@@ -225,12 +254,18 @@ export function buildView(
     memory.recentLosses = Math.max(0, memory.recentLosses - 1);
   }
 
-  return {
+  const fDef = getFactionDef(factionId);
+  const militaryDoctrine: MilitaryDoctrine =
+    nation?.militaryDoctrine ?? fDef.militaryDoctrine ?? 'european';
+  const viewBase: CountryView = {
     factionId,
     day: state.day,
     hour: state.hour,
     hourIndex,
-    doctrine: getFactionDef(factionId).doctrine ?? 'expansionist',
+    doctrine: fDef.doctrine ?? 'expansionist',
+    militaryDoctrine,
+    strategicFocus: nation?.strategicFocus,
+    aiStage: nation?.aiStage ?? 'open',
     vpTarget: state.vpTarget,
     resources: nation ? { ...nation.resources } : emptyResources(),
     market: state.market
@@ -239,21 +274,26 @@ export function buildView(
     tech: nation
       ? {
           unlocked: [...nation.tech.unlocked],
+          levels: { ...(nation.tech.levels ?? {}) },
           activeSlots: nation.tech.activeSlots.map((s) => ({ ...s })),
         }
-      : { unlocked: [], activeSlots: [] },
+      : { unlocked: [], levels: {}, activeSlots: [] },
     diplomacy: nation ? { ...nation.diplomacy } : {},
     relations: nation ? { ...nation.relations } : {},
     ownOfficerIds: (state.officers ?? []).filter((o) => o.owner === factionId).map((o) => o.id),
     ownOfficers: (state.officers ?? [])
       .filter((o) => o.owner === factionId)
       .map((o) => ({ id: o.id, provinceId: o.provinceId, level: o.level })),
+    ownSpies: (state.spies ?? []).filter((s) => s.owner === factionId).map((s) => ({ ...s })),
     visibleProvinceIds,
     provinces,
     ownUnits,
     visibleEnemyUnits,
     visibleAllyUnits,
   };
+  viewBase.strategicFocus = viewBase.strategicFocus ?? selectStrategicFocus(viewBase, nation?.botId);
+  viewBase.aiStage = determineAiStage(viewBase, memory);
+  return viewBase;
 }
 
 export function buildCountryPerception(
@@ -281,6 +321,7 @@ export function canStartResearchPerceived(perception: CountryView, techId: strin
     techId,
     {
       id: perception.factionId,
+      militaryDoctrine: perception.militaryDoctrine,
       resources: perception.resources,
       tech: perception.tech,
       relations: perception.relations,
@@ -323,6 +364,7 @@ export function canRecruitPerceived(
       owner: perception.factionId,
       hp: 100,
       maxHp: 100,
+      aaCooldownSec: p.aaCooldownSec ?? 0,
       buildings: p.buildings,
       captureProgress: 0,
       capturingBy: null,
@@ -332,6 +374,7 @@ export function canRecruitPerceived(
     },
     {
       id: perception.factionId,
+      militaryDoctrine: perception.militaryDoctrine,
       resources: perception.resources,
       tech: perception.tech,
       relations: perception.relations,
@@ -426,17 +469,23 @@ export function executeStrategy(
   const ownProvs = getOwnProvinces(perception);
   if (ownProvs.length === 0) return actions;
 
+  const focus = perception.strategicFocus ?? selectStrategicFocus(perception, strategy.id);
+  const aiStage = determineAiStage(perception, perception.memory);
   const usePlanner = strategy.useCampaignPlanner !== false;
   const plan = usePlanner ? updateCampaignPlan(perception, strategy.id) : null;
 
   // Working budget ensures every decision is validated strictly against player rules
   const simResources = { ...perception.resources };
   const simSlots = perception.tech.activeSlots.map((s) => ({ ...s }));
+  const simLevels = { ...(perception.tech.levels ?? {}) };
   const simView: CountryPerception = {
     ...perception,
+    strategicFocus: focus,
+    aiStage,
     resources: simResources,
     tech: {
       unlocked: [...perception.tech.unlocked],
+      levels: simLevels,
       activeSlots: simSlots,
     },
     provinces: Object.fromEntries(
@@ -469,17 +518,23 @@ export function executeStrategy(
     }
   }
 
-  // Up to 2 concurrent research slots!
+  // Up to 2 concurrent Lv.1-7 research slots (strategy pick first, then Doctrine/Focus/Upgrade fallback)
   for (let s = 0; s < 2; s++) {
-    const techId = strategy.pickResearch(simView, rng);
+    let techId = strategy.pickResearch(simView, rng);
+    if (!techId || !canStartResearchPerceived(simView, techId)) {
+      techId = pickDoctrineFocusTech(simView, focus, aiStage);
+    }
     if (!techId || !canStartResearchPerceived(simView, techId)) break;
     const node = TECH_MAP[techId];
     if (!node) break;
-    for (const [k, v] of Object.entries(node.cost)) {
+    const targetLevel = getNationTechLevel(simView, techId) + 1;
+    const cost = getTechLevelCost(techId, targetLevel);
+    const sec = getTechLevelSec(techId, targetLevel);
+    for (const [k, v] of Object.entries(cost)) {
       const key = k as keyof typeof simResources;
       simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
     }
-    simSlots.push({ techId, remainingSec: node.researchSec, totalSec: node.researchSec });
+    simSlots.push({ techId, targetLevel, remainingSec: sec, totalSec: sec });
     actions.push({ kind: 'research', factionId, techId });
   }
 
@@ -489,7 +544,9 @@ export function executeStrategy(
     diplo.targetFactionId !== factionId &&
     diplo.targetFactionId !== NEUTRAL_FACTION_ID &&
     simView.diplomacy[diplo.targetFactionId] &&
-    simView.diplomacy[diplo.targetFactionId] !== diplo.status
+    simView.diplomacy[diplo.targetFactionId] !== diplo.status &&
+    // U4 Coalition Non-Aggression: never break coalition into war
+    !(simView.diplomacy[diplo.targetFactionId] === 'coalition' && diplo.status === 'war')
   ) {
     actions.push({
       kind: 'diplomacy',
@@ -529,6 +586,51 @@ export function executeStrategy(
         missileKind: missile.kind,
       });
     }
+  }
+
+  // U3 & U6 Buildings (strategy first, then Military Hospital / Local Industry lifecycle supplement)
+  for (let i = 0; i < 4; i++) {
+    let build = strategy.pickBuild(simView, rng);
+    if (!build || !canStartBuildPerceived(simView, build.provinceId, build.buildingType)) {
+      build = pickFocusLifecycleBuild(simView, aiStage);
+    }
+    if (!build || !canStartBuildPerceived(simView, build.provinceId, build.buildingType)) break;
+    const p = simView.provinces[build.provinceId];
+    if (!p?.buildings) break;
+    const bCost = getBuildingCost(build.buildingType, p.buildings[build.buildingType] ?? 0);
+    for (const [k, v] of Object.entries(bCost)) {
+      const key = k as keyof typeof simResources;
+      simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
+    }
+    p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
+    actions.push({
+      kind: 'build',
+      factionId,
+      provinceId: build.provinceId,
+      buildingType: build.buildingType,
+    });
+  }
+
+  // U1c & U6 Recruitment (strategy first, then Strategic Focus unit roster supplement)
+  for (let i = 0; i < 6; i++) {
+    let recruit = strategy.pickRecruit(simView, rng);
+    if (!recruit || !canRecruitPerceived(simView, recruit.provinceId, recruit.unitType)) {
+      recruit = pickFocusRecruit(simView, focus, rng);
+    }
+    if (!recruit || !canRecruitPerceived(simView, recruit.provinceId, recruit.unitType)) break;
+    const uCost = UNIT_DEFS[recruit.unitType].cost;
+    for (const [k, v] of Object.entries(uCost)) {
+      const key = k as keyof typeof simResources;
+      simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
+    }
+    const p = simView.provinces[recruit.provinceId];
+    if (p) p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
+    actions.push({
+      kind: 'recruit',
+      factionId,
+      provinceId: recruit.provinceId,
+      unitType: recruit.unitType,
+    });
   }
 
   const tribute = strategy.pickTribute?.(simView, rng);
@@ -585,41 +687,26 @@ export function executeStrategy(
     }
   }
 
-  for (let i = 0; i < 4; i++) {
-    const build = strategy.pickBuild(simView, rng);
-    if (!build || !canStartBuildPerceived(simView, build.provinceId, build.buildingType)) break;
-    const p = simView.provinces[build.provinceId];
-    if (!p?.buildings) break;
-    const bCost = getBuildingCost(build.buildingType, p.buildings[build.buildingType] ?? 0);
-    for (const [k, v] of Object.entries(bCost)) {
-      const key = k as keyof typeof simResources;
-      simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
+  // U5 Espionage: bots deploy intelligence, counter_ops, sabotage, or corruption within money reserves
+  const spyPick = strategy.pickSpy?.(simView, rng) ?? pickSmartEspionage(simView, focus, rng);
+  if (spyPick) {
+    const sDef = SPY_MISSION_DEFS[spyPick.spyType];
+    const targetP = perception.provinces[spyPick.provinceId];
+    const validTarget =
+      targetP &&
+      !targetP.isSea &&
+      (spyPick.spyType === 'counter_ops'
+        ? targetP.owner === factionId
+        : targetP.owner !== factionId && simView.diplomacy[targetP.owner ?? ''] !== 'coalition');
+    if (sDef && validTarget && simResources.money >= sDef.costMoney) {
+      simResources.money -= sDef.costMoney;
+      actions.push({
+        kind: 'spy_deploy',
+        factionId,
+        provinceId: spyPick.provinceId,
+        spyType: spyPick.spyType,
+      });
     }
-    p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
-    actions.push({
-      kind: 'build',
-      factionId,
-      provinceId: build.provinceId,
-      buildingType: build.buildingType,
-    });
-  }
-
-  for (let i = 0; i < 6; i++) {
-    const recruit = strategy.pickRecruit(simView, rng);
-    if (!recruit || !canRecruitPerceived(simView, recruit.provinceId, recruit.unitType)) break;
-    const uCost = UNIT_DEFS[recruit.unitType].cost;
-    for (const [k, v] of Object.entries(uCost)) {
-      const key = k as keyof typeof simResources;
-      simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
-    }
-    const p = simView.provinces[recruit.provinceId];
-    if (p) p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
-    actions.push({
-      kind: 'recruit',
-      factionId,
-      provinceId: recruit.provinceId,
-      unitType: recruit.unitType,
-    });
   }
 
   const loadoutPick = strategy.pickLoadout?.(simView, rng);
@@ -639,6 +726,11 @@ export function executeStrategy(
     if (!validOwnUnitIds.has(m.unitId)) continue;
     const unit = perception.ownUnits.find((u) => u.id === m.unitId);
     if (!unit || unit.toProvinceId) continue;
+    const destOwner = perception.provinces[m.targetProvinceId]?.owner ?? null;
+    // Never issue attack against Coalition ally or let land units walk blindly into allies unless rescuing/rallying
+    if (destOwner && perception.diplomacy[destOwner] === 'coalition' && !perception.provinces[m.targetProvinceId]?.underAttack) {
+      continue;
+    }
     const route = findRoute(unit.provinceId, m.targetProvinceId, UNIT_DEFS[unit.type].domain);
     if (route && route.length > 0) {
       actions.push({
@@ -649,6 +741,18 @@ export function executeStrategy(
       });
       assignedUnitIds.add(m.unitId);
     }
+  }
+
+  // U4 & U6: Coalition relief dispatches + Hospital healing pull + Campaign Conquest rally
+  const extraSupportMoves = coordinateCoalitionAndHospitalMoves(perception, assignedUnitIds);
+  for (const m of extraSupportMoves) {
+    actions.push({
+      kind: 'move',
+      factionId,
+      unitId: m.unitId,
+      targetProvinceId: m.targetProvinceId,
+    });
+    assignedUnitIds.add(m.unitId);
   }
 
   if (plan) {
@@ -919,12 +1023,14 @@ export function pickBestMissileStrike(
     .filter((p) => !p.isSea && p.isVisible && isHostilePerceived(perception, p.owner))
     .map((p) => {
       const enemies = getHostileUnitsInProvince(perception, p.id);
+      const aaReloadBonus = (p.aaCooldownSec ?? 0) > 0 ? 45 : 0;
       const score =
         (p.isCapital ? 80 : 0) +
         p.vpValue * 2.5 +
         enemies.length * 28 +
         (p.buildings?.industry ?? 0) * 10 +
-        (p.buildings?.silo ?? 0) * 20;
+        (p.buildings?.silo ?? 0) * 20 +
+        aaReloadBonus;
       return { id: p.id, score, enemies: enemies.length, isCapital: p.isCapital };
     })
     .filter((t) => t.isCapital || t.enemies >= 2 || t.score >= 55)
@@ -1049,3 +1155,422 @@ export function pickSmartOfficerAssignment(
   }
   return null;
 }
+
+// ============================================================================
+// STAGE U6: 8 STRATEGIC FOCUSES, 6 LIFECYCLE STAGES, ESPIONAGE & COALITION AID
+// ============================================================================
+
+export interface StrategicFocusSpec {
+  id: StrategicFocusId;
+  label: string;
+  naval: boolean;
+  techOrder: string[];
+  unitOrder: UnitType[];
+  buildOrder: BuildingType[];
+}
+
+export const STRATEGIC_FOCUS_DEFS: Record<StrategicFocusId, StrategicFocusSpec> = {
+  tank_spearhead: {
+    id: 'tank_spearhead',
+    label: 'Tank Spearhead',
+    naval: false,
+    techOrder: ['arm_mbt', 'inf_mechanized', 'arm_ifv', 'arm_veteran', 'heli_attack', 'off_tank', 'elt_tank'],
+    unitOrder: ['tank', 'mechanized', 'attack_heli', 'tank_destroyer', 'infantry'],
+    buildOrder: ['industry', 'army_base', 'local_industry', 'hospital', 'airbase', 'fort'],
+  },
+  anti_tank_defense: {
+    id: 'anti_tank_defense',
+    label: 'Anti-Tank Defense',
+    naval: false,
+    techOrder: ['arm_td', 'inf_national_guard', 'sup_towed_arty', 'inf_motorized', 'sup_mobile_aa', 'off_infantry'],
+    unitOrder: ['tank_destroyer', 'towed_artillery', 'infantry', 'mobile_aa', 'mechanized', 'tank'],
+    buildOrder: ['fort', 'industry', 'hospital', 'recruiting', 'army_base', 'antiair'],
+  },
+  rocket_and_sam: {
+    id: 'rocket_and_sam',
+    label: 'Rocket & SAM Shield',
+    naval: false,
+    techOrder: ['sup_mobile_sam', 'sup_mobile_arty', 'sup_mlrs', 'sup_theater_defense', 'msl_guided', 'msl_ballistic', 'sup_mobile_radar'],
+    unitOrder: ['sam', 'artillery', 'towed_artillery', 'mobile_aa', 'theater_defense', 'infantry'],
+    buildOrder: ['industry', 'silo', 'antiair', 'army_base', 'hospital', 'fort'],
+  },
+  fighters: {
+    id: 'fighters',
+    label: 'Air Superiority & Strike',
+    naval: false,
+    techOrder: ['ftr_air_sup', 'ftr_strike', 'ftr_veteran', 'hvy_awacs', 'ftr_stealth_air', 'off_fixed_wing'],
+    unitOrder: ['fighter', 'strike_fighter', 'stealth_fighter', 'awacs', 'bomber', 'mechanized'],
+    buildOrder: ['airbase', 'industry', 'local_industry', 'hospital', 'army_base', 'antiair'],
+  },
+  helicopter_assault: {
+    id: 'helicopter_assault',
+    label: 'Helicopter Assault',
+    naval: false,
+    techOrder: ['heli_attack', 'heli_gunship', 'heli_veteran', 'inf_airborne', 'inf_naval', 'off_rotary', 'elt_attack_heli'],
+    unitOrder: ['attack_heli', 'gunship', 'naval_infantry', 'infantry', 'recon', 'tank'],
+    buildOrder: ['airbase', 'army_base', 'industry', 'hospital', 'recruiting', 'local_industry'],
+  },
+  mixed_fleet: {
+    id: 'mixed_fleet',
+    label: 'Mixed Coastal Fleet',
+    naval: true,
+    techOrder: ['nav_patrol', 'nav_corvette', 'nav_frigate', 'inf_naval', 'nav_destroyer', 'off_naval'],
+    unitOrder: ['frigate', 'corvette', 'naval_infantry', 'destroyer', 'fighter', 'infantry'],
+    buildOrder: ['navalbase', 'industry', 'hospital', 'local_industry', 'airbase', 'army_base'],
+  },
+  heavy_fleet: {
+    id: 'heavy_fleet',
+    label: 'Heavy Carrier Fleet',
+    naval: true,
+    techOrder: ['nav_corvette', 'nav_destroyer', 'nav_cruiser', 'nav_heli_carrier', 'nav_carrier', 'hvy_naval_patrol', 'off_naval'],
+    unitOrder: ['destroyer', 'cruiser', 'frigate', 'carrier', 'strike_fighter', 'naval_infantry'],
+    buildOrder: ['navalbase', 'industry', 'airbase', 'local_industry', 'hospital', 'army_base'],
+  },
+  submarines: {
+    id: 'submarines',
+    label: 'Submarine Raiders',
+    naval: true,
+    techOrder: ['sub_attack', 'sub_veteran', 'elt_aip_sub', 'sub_ballistic', 'nav_patrol', 'off_naval'],
+    unitOrder: ['submarine', 'ssbn', 'frigate', 'corvette', 'infantry', 'towed_artillery'],
+    buildOrder: ['navalbase', 'industry', 'local_industry', 'silo', 'hospital', 'army_base'],
+  },
+};
+
+export const ALL_STRATEGIC_FOCUSES: StrategicFocusId[] = [
+  'tank_spearhead',
+  'anti_tank_defense',
+  'rocket_and_sam',
+  'fighters',
+  'helicopter_assault',
+  'mixed_fleet',
+  'heavy_fleet',
+  'submarines',
+];
+
+const BOT_BASE_FOCUS_MAP: Partial<Record<BotStrategyId, { land: StrategicFocusId; naval: StrategicFocusId }>> = {
+  maharghya: { land: 'fighters', naval: 'heavy_fleet' },
+  legend_3: { land: 'fighters', naval: 'heavy_fleet' },
+  legend: { land: 'rocket_and_sam', naval: 'heavy_fleet' },
+  legend_2: { land: 'tank_spearhead', naval: 'mixed_fleet' },
+  conquest_heuristic: { land: 'anti_tank_defense', naval: 'mixed_fleet' },
+  starter_python_plus: { land: 'anti_tank_defense', naval: 'mixed_fleet' },
+  starter_python: { land: 'anti_tank_defense', naval: 'mixed_fleet' },
+  starter_cpp: { land: 'tank_spearhead', naval: 'mixed_fleet' },
+  kuldeep: { land: 'tank_spearhead', naval: 'submarines' },
+  apex_bot: { land: 'rocket_and_sam', naval: 'submarines' },
+  omni_bot: { land: 'anti_tank_defense', naval: 'mixed_fleet' },
+  killer_bot: { land: 'tank_spearhead', naval: 'submarines' },
+  killer_bot_2: { land: 'helicopter_assault', naval: 'submarines' },
+  uno_v3: { land: 'fighters', naval: 'submarines' },
+  uno_v4: { land: 'helicopter_assault', naval: 'mixed_fleet' },
+  standard: { land: 'tank_spearhead', naval: 'mixed_fleet' },
+};
+
+export function selectStrategicFocus(
+  perception: CountryView,
+  botId?: BotStrategyId
+): StrategicFocusId {
+  const ownProvs = getOwnProvinces(perception);
+  const coastalCount = ownProvs.filter((p) => p.isCoastal).length;
+  const hasCoast = coastalCount > 0;
+  const multiPort = coastalCount >= 2;
+  const isIslandLike = hasCoast && coastalCount >= Math.ceil(ownProvs.length * 0.65);
+
+  // Landlocked countries (Nepal, Bhutan, Afghanistan) must NEVER select naval focuses
+  if (hasCoast && (perception.doctrine === 'naval' || isIslandLike)) {
+    const botPair = botId ? BOT_BASE_FOCUS_MAP[botId] : undefined;
+    if (perception.militaryDoctrine === 'eastern') return 'submarines';
+    if (multiPort && perception.militaryDoctrine === 'western') return 'heavy_fleet';
+    return botPair?.naval ?? (multiPort ? 'heavy_fleet' : 'mixed_fleet');
+  }
+
+  // Hostile neighbor composition can dynamically nudge focus
+  const visibleEnemies = perception.visibleEnemyUnits;
+  const enemyArmor = visibleEnemies.filter((u) => u.type === 'tank' || u.type === 'mechanized').length;
+  const enemyAir = visibleEnemies.filter((u) => u.type === 'fighter' || u.type === 'bomber' || u.type === 'attack_heli').length;
+
+  if (enemyArmor >= 3 && perception.militaryDoctrine !== 'eastern') {
+    return 'anti_tank_defense';
+  }
+  if (enemyAir >= 3 && perception.resources.electronics >= 140) {
+    return perception.militaryDoctrine === 'eastern' ? 'rocket_and_sam' : 'fighters';
+  }
+
+  if (botId && BOT_BASE_FOCUS_MAP[botId]) {
+    const candidate = BOT_BASE_FOCUS_MAP[botId]!.land;
+    if (hasCoast && multiPort && perception.resources.components >= 240 && botId === 'uno_v4') {
+      return 'mixed_fleet';
+    }
+    return candidate;
+  }
+
+  if (perception.militaryDoctrine === 'western') {
+    return perception.resources.fuel >= 220 ? 'helicopter_assault' : 'fighters';
+  }
+  if (perception.militaryDoctrine === 'eastern') {
+    return perception.doctrine === 'fortified' ? 'rocket_and_sam' : 'tank_spearhead';
+  }
+  return perception.doctrine === 'fortified' ? 'anti_tank_defense' : 'fighters';
+}
+
+export function determineAiStage(
+  perception: CountryView,
+  memory?: BotMemory
+): AiLifecycleStage {
+  const ownProvs = getOwnProvinces(perception);
+  const avgHpRatio =
+    perception.ownUnits.length > 0
+      ? perception.ownUnits.reduce((sum, u) => sum + u.hp / Math.max(1, u.maxHp), 0) /
+        perception.ownUnits.length
+      : 1;
+  const recentLosses = memory?.recentLosses ?? 0;
+  const combatPressure = memory?.combatPressure ?? 0;
+  const activeWars = Object.values(perception.diplomacy).filter((s) => s === 'war').length;
+
+  if (recentLosses >= 2 || avgHpRatio < 0.72 || combatPressure >= 2.2) {
+    return 'replace_losses';
+  }
+
+  const totalEconLvls = ownProvs.reduce(
+    (s, p) => s + (p.buildings?.industry ?? 0) + (p.buildings?.local_industry ?? 0),
+    0
+  );
+  if (perception.day <= 1 && totalEconLvls < ownProvs.length && perception.ownUnits.length <= ownProvs.length + 2) {
+    return 'open';
+  }
+
+  const unlockedHighLv = Object.values(perception.tech.levels ?? {}).some((lv) => lv >= 2);
+  if (perception.day >= 4 && unlockedHighLv && perception.ownUnits.length >= Math.max(4, ownProvs.length)) {
+    return 'upgrade';
+  }
+
+  if (totalEconLvls < Math.max(2, ownProvs.length) && activeWars === 0) {
+    return 'grow_economy';
+  }
+
+  if (perception.ownUnits.length < Math.max(5, ownProvs.length + 1) && combatPressure < 1.2) {
+    return 'mass_core';
+  }
+
+  return 'invade';
+}
+
+export function pickDoctrineFocusTech(
+  perception: CountryView,
+  focus: StrategicFocusId,
+  stage: AiLifecycleStage
+): string | null {
+  if (perception.tech.activeSlots.length >= 2) return null;
+  const early = getDoctrineEarlyTechIds(perception.militaryDoctrine);
+  const focusSpec = STRATEGIC_FOCUS_DEFS[focus];
+
+  // Early game prioritizes Doctrine chart early units first, then Focus core techs
+  const ordered =
+    perception.day <= 2
+      ? [...early, ...focusSpec.techOrder]
+      : [...focusSpec.techOrder, ...early];
+
+  for (const tid of ordered) {
+    if (canStartResearchPerceived(perception, tid)) {
+      return tid;
+    }
+  }
+
+  // In upgrade/midgame stage, push already-unlocked focus/doctrine nodes from Lv.1 -> Lv.2-7
+  if (stage === 'upgrade' || perception.day >= 3) {
+    const upgradeCandidates = [...new Set([...ordered, ...perception.tech.unlocked])];
+    for (const tid of upgradeCandidates) {
+      if (canStartResearchPerceived(perception, tid)) {
+        return tid;
+      }
+    }
+    for (const n of TECH_NODES) {
+      if (canStartResearchPerceived(perception, n.id)) return n.id;
+    }
+  }
+  return null;
+}
+
+export function pickFocusLifecycleBuild(
+  perception: CountryView,
+  stage: AiLifecycleStage
+): { provinceId: string; buildingType: BuildingType } | null {
+  const ownProvs = getOwnProvinces(perception)
+    .filter((p) => (p.productionQueueLen ?? 0) === 0)
+    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
+  if (ownProvs.length === 0) return null;
+
+  // Injured cities / injured stationed units prioritize Military Hospital for HP/day healing
+  const injuredProv = ownProvs.find((p) => {
+    const cityLow = (p.moralePct ?? 100) < 88;
+    const unitLow = perception.ownUnits.some((u) => u.provinceId === p.id && u.hp < u.maxHp * 0.85);
+    return (cityLow || unitLow || stage === 'replace_losses') && (p.buildings?.hospital ?? 0) < 2;
+  });
+  if (injuredProv && canStartBuildPerceived(perception, injuredProv.id, 'hospital')) {
+    return { provinceId: injuredProv.id, buildingType: 'hospital' };
+  }
+
+  // Economic expansion builds Local Industry alongside Arms Industry
+  if (stage === 'grow_economy' || stage === 'open' || stage === 'upgrade') {
+    for (const p of ownProvs) {
+      if ((p.buildings?.local_industry ?? 0) < 2 && canStartBuildPerceived(perception, p.id, 'local_industry')) {
+        return { provinceId: p.id, buildingType: 'local_industry' };
+      }
+    }
+  }
+  return null;
+}
+
+export function pickFocusRecruit(
+  perception: CountryView,
+  focus: StrategicFocusId,
+  rng: () => number
+): { provinceId: string; unitType: UnitType } | null {
+  const ownProvs = getOwnProvinces(perception)
+    .filter((p) => (p.productionQueueLen ?? 0) < 2)
+    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
+  if (ownProvs.length === 0) return null;
+
+  const spec = STRATEGIC_FOCUS_DEFS[focus];
+  const orderedProvs = spec.naval
+    ? [...ownProvs].sort((a, b) => Number(b.isCoastal) - Number(a.isCoastal) || b.vpValue - a.vpValue)
+    : ownProvs;
+  const prov = rng() < 0.72 ? orderedProvs[0] : orderedProvs[Math.floor(rng() * orderedProvs.length)];
+
+  for (const ut of spec.unitOrder) {
+    if (canRecruitPerceived(perception, prov.id, ut)) {
+      return { provinceId: prov.id, unitType: ut };
+    }
+  }
+  return null;
+}
+
+export function pickSmartEspionage(
+  perception: CountryView,
+  focus: StrategicFocusId,
+  rng: () => number
+): { provinceId: string; spyType: SpyMissionType } | null {
+  if (perception.ownSpies.length >= 3 || perception.resources.money < 360) return null;
+  if (rng() > 0.45 && perception.ownSpies.length >= 1) return null;
+
+  const ownProvs = getOwnProvinces(perception);
+  const capital = ownProvs.find((p) => p.isCapital) ?? ownProvs[0];
+  const activeWars = Object.entries(perception.diplomacy)
+    .filter(([, s]) => s === 'war')
+    .map(([fid]) => fid);
+
+  // 1. Counter-Ops on own capital if at war or threatened
+  if (
+    capital &&
+    (activeWars.length > 0 || perception.day >= 2) &&
+    !perception.ownSpies.some((s) => s.type === 'counter_ops' && s.provinceId === capital.id) &&
+    perception.resources.money >= SPY_MISSION_DEFS.counter_ops.costMoney + 220
+  ) {
+    return { provinceId: capital.id, spyType: 'counter_ops' };
+  }
+
+  // 2. Intelligence network on hostile frontier/capital to pierce Fog of War legitimately
+  const enemyProvs = Object.values(perception.provinces).filter(
+    (p) =>
+      !p.isSea &&
+      p.owner &&
+      p.owner !== perception.factionId &&
+      p.owner !== NEUTRAL_FACTION_ID &&
+      perception.diplomacy[p.owner] !== 'coalition' &&
+      (isHostilePerceived(perception, p.owner) || (perception.relations[p.owner] ?? 0) < 0)
+  );
+  if (enemyProvs.length === 0) return null;
+
+  const existingTargets = new Set(perception.ownSpies.map((s) => s.provinceId));
+  const intelTarget = enemyProvs
+    .filter((p) => !existingTargets.has(p.id))
+    .sort((a, b) => Number(!a.isVisible) - Number(!b.isVisible) || Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue)[0];
+
+  if (
+    intelTarget &&
+    perception.ownSpies.filter((s) => s.type === 'intelligence').length < 2 &&
+    perception.resources.money >= SPY_MISSION_DEFS.intelligence.costMoney + 200
+  ) {
+    return { provinceId: intelTarget.id, spyType: 'intelligence' };
+  }
+
+  // 3. Wartime sabotage / corruption against visible enemy high-value cities
+  if (activeWars.length > 0) {
+    const warTarget = enemyProvs
+      .filter((p) => isHostilePerceived(perception, p.owner) && !existingTargets.has(p.id))
+      .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue)[0];
+    if (warTarget) {
+      const spyType: SpyMissionType =
+        focus === 'fighters' || focus === 'rocket_and_sam' ? 'sabotage' : 'corruption';
+      if (perception.resources.money >= SPY_MISSION_DEFS[spyType].costMoney + 260) {
+        return { provinceId: warTarget.id, spyType };
+      }
+    }
+  }
+  return null;
+}
+
+function coordinateCoalitionAndHospitalMoves(
+  perception: CountryPerception,
+  alreadyAssigned: Set<string>
+): Array<{ unitId: string; targetProvinceId: string }> {
+  const extra: Array<{ unitId: string; targetProvinceId: string }> = [];
+  const idleUnits = perception.ownUnits.filter(
+    (u) => !u.toProvinceId && !alreadyAssigned.has(u.id) && getHostileUnitsInProvince(perception, u.provinceId).length === 0
+  );
+  if (idleUnits.length === 0) return extra;
+
+  const ownProvs = getOwnProvinces(perception);
+  const hospitalProvs = ownProvs
+    .filter((p) => (p.buildings?.hospital ?? 0) >= 1 || p.isCapital)
+    .sort((a, b) => (b.buildings?.hospital ?? 0) - (a.buildings?.hospital ?? 0) || b.vpValue - a.vpValue);
+
+  const attackedCoalitionProvs = Object.values(perception.provinces)
+    .filter(
+      (p) =>
+        !p.isSea &&
+        p.owner &&
+        p.owner !== perception.factionId &&
+        perception.diplomacy[p.owner] === 'coalition' &&
+        (p.underAttack || getHostileUnitsInProvince(perception, p.id).length > 0)
+    )
+    .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
+
+  for (const unit of idleUnits) {
+    const domain = UNIT_DEFS[unit.type].domain;
+
+    // Pull heavily damaged idle land units back to Hospital / homogeneous HP-pool stack
+    if (domain === 'land' && unit.hp < unit.maxHp * 0.52 && hospitalProvs.length > 0) {
+      const sameTypeHealthyHub = ownProvs.find(
+        (p) =>
+          p.id !== unit.provinceId &&
+          ((p.buildings?.hospital ?? 0) >= 1 ||
+            perception.ownUnits.some(
+              (o) => o.id !== unit.id && o.provinceId === p.id && o.type === unit.type && o.hp > o.maxHp * 0.8
+            ))
+      );
+      const dest = sameTypeHealthyHub ?? hospitalProvs[0];
+      if (dest && dest.id !== unit.provinceId) {
+        const route = findRoute(unit.provinceId, dest.id, 'land');
+        if (route && route.length > 0 && route.length <= 3) {
+          extra.push({ unitId: unit.id, targetProvinceId: dest.id });
+          continue;
+        }
+      }
+    }
+
+    // Dispatch spare healthy units to rescue Coalition ally provinces under attack
+    if (attackedCoalitionProvs.length > 0 && unit.hp >= unit.maxHp * 0.65 && (domain === 'land' || domain === 'air')) {
+      const target = findShortestDomainTarget(
+        unit.provinceId,
+        attackedCoalitionProvs.map((p) => p.id),
+        domain
+      );
+      if (target && target.hops <= 3) {
+        extra.push({ unitId: unit.id, targetProvinceId: target.targetId });
+      }
+    }
+  }
+  return extra;
+}
+

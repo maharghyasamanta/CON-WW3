@@ -1,9 +1,13 @@
 import { NEUTRAL_FACTION_ID } from './mapData';
 import { FactionId, GameState } from './types';
 import {
+  ALL_STRATEGIC_FOCUSES,
+  STRATEGIC_FOCUS_DEFS,
   buildView,
   computeVisibleProvinces,
   createEmptyBotMemory,
+  determineAiStage,
+  selectStrategicFocus,
 } from './bots/aiCore';
 import {
   BOT_STRATEGIES,
@@ -24,15 +28,19 @@ import {
 } from './bots/types';
 
 export {
+  ALL_STRATEGIC_FOCUSES,
   BOT_STRATEGIES,
   BOT_STRATEGY_LIST,
   COUNTRY_BOTS,
   DEFAULT_BOT_ASSIGNMENTS,
+  STRATEGIC_FOCUS_DEFS,
   buildView,
   computeVisibleProvinces,
   createEmptyBotMemory,
+  determineAiStage,
   getBotStrategy,
   getCountryBot,
+  selectStrategicFocus,
 };
 export type {
   AiAction,
@@ -107,6 +115,8 @@ export function computeAiActions(
 
   const memory = overrideMemory ?? getOrCreateBotMemory(state, factionId);
   const view = buildView(state, factionId, memory);
+  nation.strategicFocus = view.strategicFocus ?? selectStrategicFocus(view, bot.id);
+  nation.aiStage = view.aiStage;
 
   return bot.decide(view, memory, rng);
 }

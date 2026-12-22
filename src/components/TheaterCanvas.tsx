@@ -296,13 +296,25 @@ function drawUnitGlyph(ctx: CanvasRenderingContext2D, unit: UnitEntity) {
     ctx.moveTo(3, 0);
     ctx.lineTo(7, 0);
     ctx.stroke();
-  } else if (unit.type === 'artillery') {
+  } else if (unit.type === 'tank_destroyer') {
+    ctx.beginPath();
+    ctx.moveTo(-5.5, 3);
+    ctx.lineTo(-3, -2.5);
+    ctx.lineTo(3, -2.5);
+    ctx.lineTo(5, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(1, -1);
+    ctx.lineTo(7, -1);
+    ctx.stroke();
+  } else if (unit.type === 'artillery' || unit.type === 'towed_artillery') {
     ctx.fillRect(-5, -2, 6, 4.5);
     ctx.beginPath();
     ctx.moveTo(0, -1);
     ctx.lineTo(6.5, -4.5);
     ctx.stroke();
-  } else if (unit.type === 'sam' || unit.type === 'theater_defense') {
+  } else if (unit.type === 'sam' || unit.type === 'mobile_aa' || unit.type === 'theater_defense') {
     ctx.beginPath();
     ctx.moveTo(-4, 3);
     ctx.lineTo(2, -4);
@@ -325,6 +337,14 @@ function drawUnitGlyph(ctx: CanvasRenderingContext2D, unit: UnitEntity) {
     ctx.lineTo(0, 2);
     ctx.stroke();
     ctx.fillRect(-4, 0.5, 7, 3);
+  } else if (unit.type === 'strike_fighter') {
+    ctx.beginPath();
+    ctx.moveTo(6.8, 0);
+    ctx.lineTo(-4.5, -5.5);
+    ctx.lineTo(-2, 0);
+    ctx.lineTo(-4.5, 5.5);
+    ctx.closePath();
+    ctx.fill();
   } else if (def.domain === 'air') {
     ctx.beginPath();
     ctx.moveTo(6.5, 0);
@@ -338,7 +358,7 @@ function drawUnitGlyph(ctx: CanvasRenderingContext2D, unit: UnitEntity) {
     ctx.ellipse(0, 1, 6, 2.3, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillRect(-1.5, -2.8, 3, 2.2);
-  } else if (def.domain === 'sea') {
+  } else if (unit.type === 'frigate' || unit.type === 'destroyer' || def.domain === 'sea') {
     ctx.beginPath();
     ctx.moveTo(6.5, 1);
     ctx.lineTo(-6, 1);
@@ -352,6 +372,15 @@ function drawUnitGlyph(ctx: CanvasRenderingContext2D, unit: UnitEntity) {
     ctx.beginPath();
     ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
     ctx.fill();
+  } else if (unit.type === 'naval_infantry') {
+    ctx.beginPath();
+    ctx.moveTo(-4, -3.5);
+    ctx.lineTo(4, 3.5);
+    ctx.moveTo(4, -3.5);
+    ctx.lineTo(-4, 3.5);
+    ctx.moveTo(-4.5, 4.5);
+    ctx.lineTo(4.5, 4.5);
+    ctx.stroke();
   } else {
     // Infantry / Special Forces crossed ribbon
     ctx.beginPath();
@@ -959,6 +988,24 @@ export function TheaterCanvas({
         octx.setLineDash([4, 5]);
         octx.stroke(geoPaths.seaLanes);
         octx.setLineDash([]);
+
+        // Road-view bridge notches at major river crossings
+        for (const rc of geoPaths.riverCrossings) {
+          octx.save();
+          octx.translate(rc.x, rc.y);
+          octx.rotate(rc.angle);
+          octx.fillStyle = '#ffffff';
+          octx.fillRect(-3.6, -2.4, 7.2, 4.8);
+          octx.strokeStyle = '#64748b';
+          octx.lineWidth = 0.9;
+          octx.beginPath();
+          octx.moveTo(-3.8, -2.1);
+          octx.lineTo(3.8, -2.1);
+          octx.moveTo(-3.8, 2.1);
+          octx.lineTo(3.8, 2.1);
+          octx.stroke();
+          octx.restore();
+        }
       }
 
       return off;
@@ -1379,6 +1426,13 @@ export function TheaterCanvas({
               bg: tactical ? '#92400e' : '#fef3c7',
             });
           }
+          if ((pState.buildings.hospital ?? 0) > 0) {
+            badges.push({
+              txt: `+H${pState.buildings.hospital}`,
+              fg: tactical ? '#ffffff' : '#047857',
+              bg: tactical ? '#065f46' : '#d1fae5',
+            });
+          }
           if ((st.officers ?? []).some((o) => o.provinceId === def.id && (o.owner === st.playerFaction || visibleIds === null || visibleIds.has(def.id)))) {
             badges.push({
               txt: '★',
@@ -1520,17 +1574,24 @@ export function TheaterCanvas({
 
       const priorityOrder: Record<string, number> = {
         carrier: 8,
-        theater_defense: 7,
-        stealth_fighter: 7,
+        theater_defense: 7.5,
+        stealth_fighter: 7.2,
+        destroyer: 6.5,
         tank: 6,
+        cruiser: 5.5,
+        frigate: 5.2,
         artillery: 5,
+        towed_artillery: 4.8,
+        tank_destroyer: 4.8,
         attack_heli: 5,
+        strike_fighter: 4.9,
         sam: 4.5,
+        mobile_aa: 4.4,
         bomber: 4,
-        fighter: 3.5,
-        cruiser: 5,
         submarine: 4,
+        fighter: 3.5,
         mechanized: 2.5,
+        naval_infantry: 2.2,
         infantry: 1,
       };
 

@@ -89,8 +89,8 @@ export const kuldeepStrategy: BotStrategy = {
 
     const order: BuildingType[] =
       perception.doctrine === 'naval'
-        ? ['navalbase', 'industry', 'army_base', 'silo', 'airbase', 'antiair', 'fort']
-        : ['army_base', 'airbase', 'silo', 'recruiting', 'fort', 'antiair', 'industry', 'navalbase'];
+        ? ['navalbase', 'industry', 'local_industry', 'hospital', 'army_base', 'silo', 'airbase', 'antiair', 'fort']
+        : ['army_base', 'local_industry', 'hospital', 'airbase', 'silo', 'recruiting', 'fort', 'antiair', 'industry', 'navalbase'];
 
     for (const p of ownProvs) {
       for (const bt of order) {
@@ -117,7 +117,23 @@ export const kuldeepStrategy: BotStrategy = {
       return { provinceId: chosenProv.id, unitType: plannedType };
     }
 
-    const fallback: UnitType[] = ['tank', 'mechanized', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine', 'corvette', 'cruiser'];
+    const fallback: UnitType[] = [
+      'tank',
+      'tank_destroyer',
+      'mechanized',
+      'artillery',
+      'towed_artillery',
+      'fighter',
+      'strike_fighter',
+      'infantry',
+      'naval_infantry',
+      'bomber',
+      'submarine',
+      'frigate',
+      'destroyer',
+      'corvette',
+      'cruiser',
+    ];
     for (const ut of fallback) {
       if (canRecruitPerceived(perception, chosenProv.id, ut)) {
         perception.memory.planStep += 1;

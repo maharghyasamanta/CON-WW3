@@ -6,11 +6,13 @@ import {
   buyMarketResource,
   clearCampaignSave,
   createInitialGameState,
+  deploySpyMission,
   issueAttackOrder,
   issueMoveOrder,
   issueStackMoveOrder,
   launchMissile,
   loadCampaign,
+  recallSpyMission,
   recruitOfficer,
   saveCampaign,
   sellMarketResource,
@@ -47,7 +49,9 @@ import {
   GameState,
   LoadoutId,
   MapArtStyle,
+  MilitaryDoctrine,
   MissileKind,
+  SpyMissionType,
   TradeableResourceKey,
   UnitType,
 } from './game/types';
@@ -77,6 +81,13 @@ export default function App() {
     const map: Record<FactionId, BotStrategyId> = {};
     for (const fid of PLAYABLE_FACTIONS) {
       map[fid] = DEFAULT_BOT_ASSIGNMENTS[fid] ?? 'standard';
+    }
+    return map;
+  });
+  const [doctrineAssignments, setDoctrineAssignments] = useState<Record<FactionId, MilitaryDoctrine>>(() => {
+    const map: Record<FactionId, MilitaryDoctrine> = {};
+    for (const fid of PLAYABLE_FACTIONS) {
+      map[fid] = getFactionDef(fid).militaryDoctrine ?? 'european';
     }
     return map;
   });
@@ -201,6 +212,7 @@ export default function App() {
       const fresh = createInitialGameState(selectedFaction, commanderName, startSpeed, {
         gameMode,
         botAssignments,
+        doctrineAssignments,
         seed: seedInput,
       });
       fresh.phase = 'playing';
@@ -218,7 +230,7 @@ export default function App() {
       (document.activeElement as HTMLElement | null)?.blur?.();
       syncUi();
     },
-    [botAssignments, commanderName, gameMode, seedInput, selectedArena, selectedFaction, syncUi]
+    [botAssignments, commanderName, doctrineAssignments, gameMode, seedInput, selectedArena, selectedFaction, syncUi]
   );
 
   const resumeSavedCampaign = useCallback(() => {
@@ -554,6 +566,35 @@ export default function App() {
     [showToast, syncUi]
   );
 
+  const handleDeploySpy = useCallback(
+    (provinceId: string, spyType: SpyMissionType) => {
+      const res = deploySpyMission(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        provinceId,
+        spyType
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleRecallSpy = useCallback(
+    (spyId: string) => {
+      const res = recallSpyMission(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        spyId
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
   const handleFocusProvince = useCallback(
     (provinceId?: string) => {
       if (!provinceId) return;
@@ -610,6 +651,7 @@ export default function App() {
           gameMode={gameMode}
           seedInput={seedInput}
           botAssignments={botAssignments}
+          doctrineAssignments={doctrineAssignments}
           commanderName={commanderName}
           hasSavedCampaign={hasSavedGame}
           onSelectFaction={setSelectedFaction}
@@ -618,6 +660,9 @@ export default function App() {
           onSetSeed={setSeedInput}
           onSetBotAssignment={(fid, botId) =>
             setBotAssignments((prev) => ({ ...prev, [fid]: botId }))
+          }
+          onSetDoctrineAssignment={(fid, doc) =>
+            setDoctrineAssignments((prev) => ({ ...prev, [fid]: doc }))
           }
           onChangeCommander={setCommanderName}
           onStartCampaign={(spd) => startNewCampaign(spd)}
@@ -684,7 +729,7 @@ export default function App() {
             onLaunchMissile={handleLaunchMissile}
           />
 
-          {/* Left Command Drawers (News, Diplomacy, Coalition, Alerts, Officers, Intel AI) */}
+          {/* Left Command Drawers (News, Diplomacy, Coalition, Espionage, Alerts, Officers, Intel AI) */}
           <CommandDrawers
             gameState={gameState}
             activeDrawer={activeDrawer}
@@ -695,6 +740,8 @@ export default function App() {
             onSendTribute={handleSendTribute}
             onRecruitOfficer={handleRecruitOfficer}
             onAssignOfficer={handleAssignOfficer}
+            onDeploySpy={handleDeploySpy}
+            onRecallSpy={handleRecallSpy}
           />
 
           {/* Bottom-Left Army Control Bar (hidden if left drawer is open to prevent overlap) */}

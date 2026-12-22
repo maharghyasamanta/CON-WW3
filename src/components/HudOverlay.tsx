@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
+  EyeOff,
   FlaskConical,
   Handshake,
   Medal,
@@ -18,7 +19,9 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { STRATEGIC_FOCUS_DEFS } from '../game/ai';
 import {
+  DOCTRINE_CONFIG,
   MARKET_BASE_PRICES,
   MARKET_LOT_SIZE,
   PLAYABLE_FACTIONS,
@@ -45,6 +48,7 @@ export type ActiveDrawer =
   | 'admin'
   | 'diplomacy'
   | 'coalition'
+  | 'espionage'
   | 'alerts'
   | 'officers'
   | 'intel';
@@ -101,13 +105,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     (e) => e.tone === 'alert' || e.tone === 'combat' || e.tone === 'capture'
   ).length;
   const researchSlotsActive = nation.tech.activeSlots.length;
+  const activeSpyCount = (gameState.spies ?? []).filter(
+    (s) => s.owner === gameState.playerFaction && s.active
+  ).length;
+  const doctrineDef = DOCTRINE_CONFIG[nation.militaryDoctrine ?? 'european'];
+  const focusDef = nation.strategicFocus ? STRATEGIC_FOCUS_DEFS[nation.strategicFocus] : null;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3.5">
       {/* TOP BAR: Country Panel (Left) + 7-Resource Market Pill (Center) + Speed/Utility (Right) */}
       <div className="flex items-start justify-between gap-1.5">
         {/* TOP-LEFT COUNTRY PANEL */}
-        <div className="pointer-events-auto flex w-[340px] shrink-0 flex-col gap-1.5 rounded-2xl border border-slate-200/95 bg-white/95 p-2 text-slate-900 shadow-lg">
+        <div className="pointer-events-auto flex w-[356px] shrink-0 flex-col gap-1.5 rounded-2xl border border-slate-200/95 bg-white/95 p-2 text-slate-900 shadow-lg">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <NationFlag factionId={gameState.playerFaction} size="md" />
@@ -116,15 +125,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   <span className="text-sm font-bold tracking-tight text-slate-900">
                     {playerDef.shortName}
                   </span>
+                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-slate-700">
+                    {doctrineDef.shortLabel}
+                  </span>
                   <span className="font-mono-nums text-xs font-semibold text-slate-500">
-                    · Day {gameState.day} · {clockLabel}
+                    · D{gameState.day} {clockLabel}
                   </span>
                 </div>
-                <div className="mt-0.5 flex items-center gap-2">
+                <div className="mt-0.5 flex items-center gap-1.5">
                   <span className="font-mono-nums text-[11px] font-bold text-slate-800">
                     VP {vp}/{gameState.vpTarget}
                   </span>
-                  <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200">
+                  <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
                     <div
                       className="h-full rounded-full bg-blue-600 transition-all"
                       style={{ width: `${vpPct}%` }}
@@ -133,6 +145,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   {coalitionVp > vp && (
                     <span className="font-mono-nums text-[10px] font-semibold text-emerald-700">
                       Coal. {coalitionVp}
+                    </span>
+                  )}
+                  {gameState.gameMode === 'spectator' && focusDef && (
+                    <span
+                      title={`AI Focus: ${focusDef.label} (${nation.aiStage ?? 'open'})`}
+                      className="truncate max-w-[110px] rounded bg-blue-50 px-1 py-0.5 text-[9px] font-semibold text-blue-700"
+                    >
+                      {focusDef.label}
                     </span>
                   )}
                 </div>
@@ -149,7 +169,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   aria-label="Commanding spectator focus nation"
                   value={gameState.playerFaction}
                   onChange={(e) => onSelectSpectatorFaction(e.target.value)}
-                  className="max-w-[96px] bg-transparent text-[11px] font-semibold text-blue-900 outline-none cursor-pointer"
+                  className="max-w-[84px] bg-transparent text-[11px] font-semibold text-blue-900 outline-none cursor-pointer"
                 >
                   {PLAYABLE_FACTIONS.map((fid) => (
                     <option key={fid} value={fid}>
@@ -161,8 +181,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             )}
           </div>
 
-          {/* Country Command Buttons (4x2 compact grid) */}
-          <div className="grid grid-cols-4 gap-1">
+          {/* Country Command Buttons (3x3 compact grid) */}
+          <div className="grid grid-cols-3 gap-1">
             <button
               type="button"
               onClick={() => onOpenDrawer(activeDrawer === 'admin' ? 'none' : 'admin')}
@@ -251,18 +271,18 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenDrawer(activeDrawer === 'alerts' ? 'none' : 'alerts')}
-              className={`whitespace-nowrap flex items-center justify-center gap-0.5 rounded-lg border px-1 py-1 text-[10px] font-semibold transition cursor-pointer ${
-                activeDrawer === 'alerts'
+              onClick={() => onOpenDrawer(activeDrawer === 'espionage' ? 'none' : 'espionage')}
+              className={`whitespace-nowrap flex items-center justify-center gap-1 rounded-lg border px-1 py-1 text-[10px] font-semibold transition cursor-pointer ${
+                activeDrawer === 'espionage'
                   ? 'border-blue-600 bg-blue-600 text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
               }`}
             >
-              <AlertTriangle className="h-3 w-3 shrink-0" />
-              Alerts
-              {alertCount > 0 && (
-                <span className="rounded bg-amber-100 px-0.5 font-mono-nums text-[9px] font-bold text-amber-800">
-                  {Math.min(99, alertCount)}
+              <EyeOff className="h-3 w-3 shrink-0" />
+              Espionage
+              {activeSpyCount > 0 && (
+                <span className="rounded bg-slate-200 px-0.5 font-mono-nums text-[9px] font-bold text-slate-800">
+                  {activeSpyCount}
                 </span>
               )}
             </button>
@@ -278,6 +298,24 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             >
               <Medal className="h-3 w-3 shrink-0" />
               Officers
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenDrawer(activeDrawer === 'alerts' ? 'none' : 'alerts')}
+              className={`whitespace-nowrap flex items-center justify-center gap-0.5 rounded-lg border px-1 py-1 text-[10px] font-semibold transition cursor-pointer ${
+                activeDrawer === 'alerts'
+                  ? 'border-blue-600 bg-blue-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              Alerts
+              {alertCount > 0 && (
+                <span className="rounded bg-amber-100 px-0.5 font-mono-nums text-[9px] font-bold text-amber-800">
+                  {Math.min(99, alertCount)}
+                </span>
+              )}
             </button>
 
             <button

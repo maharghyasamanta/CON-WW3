@@ -13,6 +13,7 @@ import {
   LOADOUT_DEFS,
   PROVINCE_MAP,
   TECH_MAP,
+  TERRAIN_MODIFIERS,
   UNIT_DEFS,
   getFactionDef,
 } from '../game/mapData';
@@ -21,6 +22,7 @@ import {
   formatDuration,
   getArmyCombatStats,
   getNeighborsForDomain,
+  getProvinceHealingPerDay,
   isHostile,
 } from '../game/rules';
 import { GameState, LoadoutId, UnitEntity } from '../game/types';
@@ -89,6 +91,12 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
     isPlayerUnit &&
     !unit.toProvinceId &&
     (unit.size >= 2 || unit.hp >= Math.max(40, Math.round(def.maxHp * 0.45)));
+  const localPState = gameState.provinces[unit.provinceId];
+  const terrainLabel = currentProv && !currentProv.isSea
+    ? TERRAIN_MODIFIERS[currentProv.terrain ?? 'plains'].label
+    : 'Sea Zone';
+  const healPerDay = getProvinceHealingPerDay(gameState, localPState, unit.owner, def.domain);
+  const aaReloadSec = Math.ceil(unit.aaCooldownSec ?? 0);
 
   return (
     <div
@@ -111,7 +119,24 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
                   ★{unit.vetRank}
                 </span>
               )}
-            </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-500">
+          <span>
+            Terrain: <strong className="text-slate-700">{terrainLabel}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            {healPerDay > 0 && (
+              <span className="font-mono-nums font-semibold text-emerald-700">
+                Heal +{Math.round(healPerDay * 10) / 10} HP/d
+              </span>
+            )}
+            {aaReloadSec > 0 && (
+              <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono-nums font-bold text-amber-800">
+                AA Reload {aaReloadSec}s
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
             <div className="text-[11px] text-slate-500">
               {fDef.shortName} · {def.name} @{' '}
               <button
@@ -185,6 +210,24 @@ export const ArmyBar: React.FC<ArmyBarProps> = ({
               {stats.efficiencyPct}%
             </div>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-1 text-[10px] font-medium text-slate-600">
+          <span>
+            Terrain: <strong className="text-slate-800">{terrainLabel}</strong>
+          </span>
+          {healPerDay > 0 ? (
+            <span className="font-mono-nums font-semibold text-emerald-700">
+              Heal +{healPerDay} HP/d
+            </span>
+          ) : (
+            <span className="text-slate-400">No field healing</span>
+          )}
+          {aaReloadSec > 0 && (
+            <span className="font-mono-nums font-semibold text-amber-700">
+              AA Reload {aaReloadSec}s
+            </span>
+          )}
         </div>
       </div>
 

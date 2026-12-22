@@ -27,21 +27,28 @@ export type BotStrategyId =
 export type UnitType =
   | 'infantry'
   | 'mechanized'
+  | 'naval_infantry'
   | 'special_forces'
   | 'recon'
+  | 'tank_destroyer'
   | 'tank'
+  | 'towed_artillery'
   | 'artillery'
+  | 'mobile_aa'
   | 'sam'
   | 'radar'
   | 'theater_defense'
   | 'gunship'
   | 'attack_heli'
   | 'fighter'
+  | 'strike_fighter'
   | 'uav'
   | 'bomber'
   | 'awacs'
   | 'stealth_fighter'
   | 'corvette'
+  | 'frigate'
+  | 'destroyer'
   | 'cruiser'
   | 'carrier'
   | 'submarine'
@@ -62,10 +69,12 @@ export type TradeableResourceKey = 'supplies' | 'components' | 'fuel' | 'electro
 
 export type BuildingType =
   | 'industry'
+  | 'local_industry'
   | 'recruiting'
   | 'army_base'
   | 'airbase'
   | 'navalbase'
+  | 'hospital'
   | 'fort'
   | 'antiair'
   | 'silo';
@@ -95,6 +104,42 @@ export type TechBranch =
   | 'loadouts';
 
 export type AiDoctrine = 'expansionist' | 'naval' | 'fortified';
+
+export type MilitaryDoctrine = 'western' | 'european' | 'eastern';
+
+export type ProvinceTerrain = 'plains' | 'urban' | 'forest' | 'mountain' | 'desert';
+
+export type SpyMissionType = 'intelligence' | 'corruption' | 'sabotage' | 'counter_ops';
+
+export type StrategicFocusId =
+  | 'tank_spearhead'
+  | 'anti_tank_defense'
+  | 'rocket_and_sam'
+  | 'fighters'
+  | 'helicopter_assault'
+  | 'mixed_fleet'
+  | 'heavy_fleet'
+  | 'submarines';
+
+export type AiLifecycleStage =
+  | 'open'
+  | 'grow_economy'
+  | 'mass_core'
+  | 'invade'
+  | 'replace_losses'
+  | 'upgrade';
+
+export interface SpyMission {
+  id: string;
+  owner: FactionId;
+  targetFactionId: FactionId;
+  provinceId: string;
+  type: SpyMissionType;
+  active: boolean;
+  startedDay: number;
+  upkeepMoneyPerHour: number;
+  lastReport?: string;
+}
 
 export type GameSpeed = 0 | 1 | 4 | 10;
 
@@ -164,6 +209,7 @@ export interface FactionDef {
   flagStyle?: FlagStyle;
   capitalId: string;
   doctrine?: AiDoctrine;
+  militaryDoctrine?: MilitaryDoctrine;
   defaultRival?: FactionId;
   initialForceTier?: 'major' | 'regional' | 'island';
   description: string;
@@ -178,6 +224,8 @@ export interface ProvinceDef {
   isSea: boolean;
   isCapital?: boolean;
   isCoastal?: boolean;
+  terrain?: ProvinceTerrain;
+  riverCrossings?: string[];
   vpValue: number;
   population?: number;
   resourceSpecialty?: TradeableResourceKey;
@@ -200,6 +248,7 @@ export interface ProvinceState {
   underAttackTimer: number;
   rallyProvinceId: string | null;
   productionQueue: ProductionItem[];
+  aaCooldownSec?: number;
 }
 
 export interface ProductionItem {
@@ -251,6 +300,7 @@ export interface UnitEntity {
   fromProvinceId: string | null;
   toProvinceId: string | null;
   attackCooldown: number;
+  aaCooldownSec?: number;
   hitFlash: number;
   vetRank: number;
   kills: number;
@@ -269,6 +319,8 @@ export interface TechEffects {
   unlocksMissile?: MissileKind;
   unlocksLoadout?: LoadoutId;
   unlocksNuclear?: boolean;
+  unlocksOfficerId?: string;
+  officerLevelBonus?: number;
 }
 
 export interface TechNode {
@@ -279,6 +331,11 @@ export interface TechNode {
   lineName: string;
   unlockDay: number; // minimum game day required (1..7)
   tier: number;
+  maxLevel?: number;
+  levelDaySchedule?: number[];
+  levelStepAtk?: number;
+  levelStepHp?: number;
+  isOfficerTrack?: boolean;
   description: string;
   cost: Partial<Resources>;
   researchSec: number;
@@ -289,12 +346,14 @@ export interface TechNode {
 
 export interface ActiveTechSlot {
   techId: string;
+  targetLevel?: number;
   remainingSec: number;
   totalSec: number;
 }
 
 export interface TechState {
   unlocked: string[];
+  levels?: Record<string, number>;
   activeSlots: ActiveTechSlot[]; // max 2 concurrent slots
 }
 
@@ -306,6 +365,9 @@ export interface NationState {
   diplomacy: Record<FactionId, DiplomaticStatus>;
   aiTimer: number;
   botId?: BotStrategyId;
+  militaryDoctrine?: MilitaryDoctrine;
+  strategicFocus?: StrategicFocusId;
+  aiStage?: AiLifecycleStage;
   missilesLaunched?: number;
   nukesLaunched?: number;
   unitsDestroyed: number;
@@ -381,6 +443,7 @@ export interface GameState {
   provinces: Record<string, ProvinceState>;
   units: UnitEntity[];
   officers: OfficerInstance[];
+  spies?: SpyMission[];
   effects: VisualEffect[];
   events: GameEvent[];
   selectedProvinceId: string | null;

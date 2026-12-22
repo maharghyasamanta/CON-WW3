@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Brain,
   Cpu,
+  EyeOff,
   Globe,
   Handshake,
   Loader2,
@@ -16,12 +17,15 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { getBotCampaignPlan, getBotStrategy } from '../game/ai';
+import { STRATEGIC_FOCUS_DEFS, getBotCampaignPlan, getBotStrategy } from '../game/ai';
+import { MAX_SPIES_PER_NATION } from '../game/engine';
 import {
+  DOCTRINE_CONFIG,
   INSURGENCY_MORALE_THRESHOLD,
   PLAYABLE_FACTIONS,
   PROVINCE_DEFS,
   PROVINCE_MAP,
+  SPY_MISSION_DEFS,
   UNIT_DEFS,
   getFactionDef,
 } from '../game/mapData';
@@ -32,6 +36,7 @@ import {
   getOfficerXpForNextLevel,
 } from '../game/officers';
 import {
+  areCoalitionAllies,
   getCoalitionVictoryPoints,
   getGlobalRankings,
   getVictoryPoints,
@@ -41,6 +46,7 @@ import {
   FactionId,
   GameState,
   IntelCorpusEntry,
+  SpyMissionType,
 } from '../game/types';
 import {
   deepStrategyAdvice,
@@ -62,6 +68,8 @@ interface CommandDrawersProps {
   onSendTribute: (target: FactionId) => void;
   onRecruitOfficer: (officerId: string, provinceId: string) => void;
   onAssignOfficer: (officerId: string, provinceId: string) => void;
+  onDeploySpy: (provinceId: string, spyType: SpyMissionType) => void;
+  onRecallSpy: (spyId: string) => void;
 }
 
 type IntelTab = 'tactical' | 'strategy' | 'search' | 'research' | 'recon';
@@ -76,6 +84,8 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
   onSendTribute,
   onRecruitOfficer,
   onAssignOfficer,
+  onDeploySpy,
+  onRecallSpy,
 }) => {
   const [intelTab, setIntelTab] = useState<IntelTab>('tactical');
   const [tacticalPrompt, setTacticalPrompt] = useState(
@@ -115,6 +125,8 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
   const [genieBusy, setGenieBusy] = useState(false);
 
   const [officerTargetProv, setOfficerTargetProv] = useState<string>('');
+  const [spyType, setSpyType] = useState<SpyMissionType>('intelligence');
+  const [spyProvinceId, setSpyProvinceId] = useState<string>('');
 
   if (
     activeDrawer === 'none' ||
@@ -249,6 +261,7 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
     news: 'World Herald & Standings',
     diplomacy: 'Foreign Ministry & Treaties',
     coalition: 'Coalition Command',
+    espionage: 'Covert Espionage Agency',
     alerts: 'Theater Alerts & Morale Watch',
     officers: 'Special Military Officers',
     intel: 'Strategic AI Command',
@@ -257,7 +270,7 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
   return (
     <aside
       aria-label={titleByDrawer[activeDrawer] ?? 'Command Drawer'}
-      className="fixed left-4 top-36 bottom-14 z-20 flex w-[380px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white/95 text-slate-900 shadow-2xl"
+      className="fixed left-4 top-[174px] bottom-14 z-20 flex w-[380px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white/95 text-slate-900 shadow-2xl"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-4 py-3">
@@ -265,6 +278,7 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
           {activeDrawer === 'news' && <Newspaper className="h-4 w-4 text-blue-600" />}
           {activeDrawer === 'diplomacy' && <Handshake className="h-4 w-4 text-blue-600" />}
           {activeDrawer === 'coalition' && <Shield className="h-4 w-4 text-emerald-600" />}
+          {activeDrawer === 'espionage' && <EyeOff className="h-4 w-4 text-slate-700" />}
           {activeDrawer === 'alerts' && <AlertTriangle className="h-4 w-4 text-amber-600" />}
           {activeDrawer === 'officers' && <Medal className="h-4 w-4 text-amber-600" />}
           {activeDrawer === 'intel' && <Cpu className="h-4 w-4 text-blue-600" />}
@@ -465,7 +479,7 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                   />
                 </div>
                 <p className="text-[11px] text-emerald-900">
-                  Coalition partners share combined VP toward victory, open supply corridors, and allied radar visibility.
+                  Coalition mutual defense: partners cannot attack each other, automatically declare war on anyone attacking an ally, share radar visibility, and heal at 50% hospital rate in allied cities.
                 </p>
               </div>
 
@@ -536,6 +550,185 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* ESPIONAGE */}
+        {activeDrawer === 'espionage' && (() => {
+          const mySpies = (gameState.spies ?? []).filter(
+            (s) => s.owner === gameState.playerFaction && s.active
+          );
+          const totalUpkeep = mySpies.reduce((sum, s) => sum + s.upkeepMoneyPerHour, 0);
+          const spyDef = SPY_MISSION_DEFS[spyType];
+          const validProvinces = PROVINCE_DEFS.filter((p) => {
+            if (p.isSea) return false;
+            const st = gameState.provinces[p.id];
+            if (!st) return false;
+            if (spyType === 'counter_ops') {
+              return st.owner === gameState.playerFaction;
+            }
+            return (
+              st.owner !== gameState.playerFaction &&
+              st.owner !== 'neutral' &&
+              !areCoalitionAllies(gameState, gameState.playerFaction, st.owner)
+            );
+          });
+
+          const selectedValid =
+            gameState.selectedProvinceId &&
+            validProvinces.some((p) => p.id === gameState.selectedProvinceId)
+              ? gameState.selectedProvinceId
+              : '';
+          const effectiveTargetProv = validProvinces.some((p) => p.id === spyProvinceId)
+            ? spyProvinceId
+            : selectedValid || validProvinces[0]?.id || '';
+
+          const canAffordSpy = nation.resources.money >= spyDef.costMoney;
+          const underCap = mySpies.length < MAX_SPIES_PER_NATION;
+          const alreadyDeployed = mySpies.some(
+            (s) => s.provinceId === effectiveTargetProv && s.type === spyType
+          );
+
+          return (
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                    Active Cells: {mySpies.length} / {MAX_SPIES_PER_NATION}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Intelligence missions feed strictly through Fog-of-War perception.
+                  </div>
+                </div>
+                <div className="text-right font-mono-nums">
+                  <div className="font-bold text-slate-900">-${totalUpkeep}/h</div>
+                  <div className="text-[10px] text-slate-500">Upkeep</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {(Object.keys(SPY_MISSION_DEFS) as SpyMissionType[]).map((kind) => {
+                  const def = SPY_MISSION_DEFS[kind];
+                  const active = spyType === kind;
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => setSpyType(kind)}
+                      className={`rounded-xl border p-2 text-left transition cursor-pointer ${
+                        active
+                          ? 'border-blue-600 bg-blue-50/80 text-blue-950'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span>{def.shortLabel}</span>
+                        <span className="font-mono-nums text-[10px] text-emerald-700">
+                          ${def.costMoney}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 font-mono-nums text-[10px] text-slate-500">
+                        Upkeep ${def.upkeepPerHour}/h
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                <div className="font-bold text-slate-900">{spyDef.label}</div>
+                <p className="text-[11px] text-slate-600">{spyDef.summary}</p>
+                <div>
+                  <label
+                    htmlFor="spy-target-province"
+                    className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-500"
+                  >
+                    {spyType === 'counter_ops' ? 'Friendly Sector' : 'Foreign Target Sector'}
+                  </label>
+                  <select
+                    id="spy-target-province"
+                    value={effectiveTargetProv}
+                    onChange={(e) => setSpyProvinceId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
+                  >
+                    {validProvinces.map((p) => {
+                      const ownerId = gameState.provinces[p.id]?.owner ?? 'neutral';
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({getFactionDef(ownerId).shortName})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!effectiveTargetProv || !canAffordSpy || !underCap || alreadyDeployed}
+                  onClick={() => effectiveTargetProv && onDeploySpy(effectiveTargetProv, spyType)}
+                  className="w-full rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
+                >
+                  {!underCap
+                    ? `Agent Cap (${MAX_SPIES_PER_NATION}) Reached`
+                    : alreadyDeployed
+                      ? 'Mission Already Active Here'
+                      : !canAffordSpy
+                        ? `Insufficient Money ($${spyDef.costMoney})`
+                        : `Deploy ${spyDef.shortLabel} ($${spyDef.costMoney})`}
+                </button>
+              </div>
+
+              <div className="space-y-1.5 border-t border-slate-200 pt-3">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Deployed Operatives ({mySpies.length})
+                </div>
+                {mySpies.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-slate-400">
+                    No active operatives in the field.
+                  </div>
+                ) : (
+                  mySpies.map((spy) => {
+                    const mDef = SPY_MISSION_DEFS[spy.type];
+                    const pName = PROVINCE_MAP[spy.provinceId]?.name ?? spy.provinceId;
+                    const curOwner = gameState.provinces[spy.provinceId]?.owner ?? spy.targetFactionId;
+                    return (
+                      <div
+                        key={spy.id}
+                        className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onFocusProvince(spy.provinceId)}
+                            className="flex items-center gap-1.5 text-left font-bold text-slate-900 hover:text-blue-600 cursor-pointer"
+                          >
+                            <NationFlag factionId={curOwner} size="xs" />
+                            <span>
+                              {mDef.shortLabel} · {pName}
+                            </span>
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono-nums text-[10px] text-slate-500">
+                              -${spy.upkeepMoneyPerHour}/h
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onRecallSpy(spy.id)}
+                              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Recall
+                            </button>
+                          </div>
+                        </div>
+                        {spy.lastReport && (
+                          <div className="text-[10.5px] text-slate-600">{spy.lastReport}</div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           );
@@ -789,6 +982,10 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                   const leaderBotId = nation.botId ?? 'standard';
                   const leaderBot = getBotStrategy(leaderBotId);
                   const plan = getBotCampaignPlan(gameState, gameState.playerFaction);
+                  const doctrineDef = DOCTRINE_CONFIG[nation.militaryDoctrine ?? 'european'];
+                  const focusDef = nation.strategicFocus
+                    ? STRATEGIC_FOCUS_DEFS[nation.strategicFocus]
+                    : null;
                   const targetName = plan?.targetProvinceId
                     ? PROVINCE_MAP[plan.targetProvinceId]?.name ?? plan.targetProvinceId
                     : null;
@@ -807,6 +1004,21 @@ export const CommandDrawers: React.FC<CommandDrawersProps> = ({
                           </div>
                           <div className="truncate text-sm font-bold text-slate-900">
                             {leaderBot.name} · {playerDef.name}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700 border border-slate-200">
+                              {doctrineDef.shortLabel}
+                            </span>
+                            {focusDef && (
+                              <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-blue-700 border border-blue-200">
+                                {focusDef.label}
+                              </span>
+                            )}
+                            {nation.aiStage && (
+                              <span className="rounded bg-white px-1.5 py-0.5 font-mono-nums text-[10px] font-bold uppercase text-emerald-700 border border-emerald-200">
+                                {nation.aiStage}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <span className="shrink-0 rounded-md bg-white px-2 py-0.5 font-mono-nums text-[10px] font-bold uppercase text-blue-700 border border-blue-200">

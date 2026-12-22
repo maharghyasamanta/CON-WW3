@@ -24,12 +24,15 @@ export const standardStrategy: BotStrategy = {
   summary: 'Balanced country doctrine AI that respects Fog of War and adapts to country doctrine.',
 
   pickResearch(perception) {
+    if (perception.tech.activeSlots.length >= 2) return null;
     const preferredOrder: Record<string, string[]> = {
       expansionist: [
         'arm_mbt',
+        'arm_recon',
         'inf_motorized',
         'sup_towed_arty',
         'ftr_air_sup',
+        'ftr_strike',
         'inf_mechanized',
         'arm_veteran',
         'msl_guided',
@@ -38,8 +41,9 @@ export const standardStrategy: BotStrategy = {
         'nav_patrol',
         'sub_attack',
         'nav_corvette',
-        'ftr_air_sup',
+        'nav_frigate',
         'nav_destroyer',
+        'ftr_air_sup',
         'sub_veteran',
         'msl_guided',
       ],
@@ -47,6 +51,7 @@ export const standardStrategy: BotStrategy = {
         'inf_national_guard',
         'sup_mobile_aa',
         'sup_towed_arty',
+        'arm_td',
         'arm_mbt',
         'sup_mobile_sam',
         'msl_guided',
@@ -71,13 +76,17 @@ export const standardStrategy: BotStrategy = {
           ? 'navalbase'
           : idleProv.buildings.industry < 2
             ? 'industry'
-            : idleProv.buildings.recruiting < 1
-              ? 'recruiting'
-              : idleProv.buildings.army_base < 1
-                ? 'army_base'
-                : idleProv.buildings.airbase < 1
-                  ? 'airbase'
-                  : 'fort';
+            : (idleProv.buildings.local_industry ?? 0) < 1
+              ? 'local_industry'
+              : (idleProv.buildings.hospital ?? 0) < 1
+                ? 'hospital'
+                : idleProv.buildings.recruiting < 1
+                  ? 'recruiting'
+                  : idleProv.buildings.army_base < 1
+                    ? 'army_base'
+                    : idleProv.buildings.airbase < 1
+                      ? 'airbase'
+                      : 'fort';
 
     return canStartBuildPerceived(perception, idleProv.id, bType)
       ? { provinceId: idleProv.id, buildingType: bType }
@@ -92,10 +101,10 @@ export const standardStrategy: BotStrategy = {
 
     const preference: UnitType[] =
       perception.doctrine === 'naval'
-        ? ['submarine', 'corvette', 'cruiser', 'fighter', 'artillery', 'tank', 'infantry']
+        ? ['submarine', 'frigate', 'destroyer', 'corvette', 'cruiser', 'naval_infantry', 'fighter', 'artillery', 'tank', 'infantry']
         : perception.doctrine === 'fortified'
-          ? ['artillery', 'sam', 'tank', 'infantry', 'fighter', 'corvette']
-          : ['tank', 'mechanized', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine'];
+          ? ['tank_destroyer', 'towed_artillery', 'mobile_aa', 'sam', 'artillery', 'tank', 'infantry', 'fighter', 'corvette']
+          : ['tank', 'mechanized', 'artillery', 'strike_fighter', 'fighter', 'infantry', 'bomber', 'submarine'];
 
     for (const uType of preference) {
       if (canRecruitPerceived(perception, prov.id, uType)) {

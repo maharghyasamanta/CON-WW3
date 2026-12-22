@@ -1,5 +1,7 @@
 import {
   BUILDING_DEFS,
+  DOCTRINE_CONFIG,
+  HEALING_RATES_PER_DAY,
   LOADOUT_DEFS,
   MARKET_BASE_PRICES,
   MARKET_LOT_SIZE,
@@ -9,11 +11,17 @@ import {
   PLAYABLE_FACTIONS,
   PROVINCE_MAP,
   RESOURCE_KEYS,
+  RIVER_CROSSING_MODIFIER,
   TECH_MAP,
   TECH_NODES,
+  TERRAIN_MODIFIERS,
   UNIT_DEFS,
   emptyResources,
+  getEffectiveTechUnlockDay,
   getFactionDef,
+  getNationTechLevel,
+  getTechLevelCost,
+  getTechMaxLevel,
 } from './mapData';
 import { getOfficerBonusValue, getOfficerDef } from './officers';
 import {
@@ -24,6 +32,7 @@ import {
   GlobalRankingEntry,
   LoadoutId,
   MarketState,
+  MilitaryDoctrine,
   MissileKind,
   NationState,
   OfficerBonusKind,
@@ -35,6 +44,11 @@ import {
   UnitEntity,
   UnitType,
 } from './types';
+
+export function areCoalitionAllies(state: GameState | undefined, a: FactionId, b: FactionId): boolean {
+  if (!state || a === b || a === NEUTRAL_FACTION_ID || b === NEUTRAL_FACTION_ID) return false;
+  return state.nations[a]?.diplomacy[b] === 'coalition' || state.nations[b]?.diplomacy[a] === 'coalition';
+}
 
 export function getOfficerBonusAtProvince(
   state: GameState | undefined,
@@ -55,7 +69,6 @@ export function getOfficerBonusAtProvince(
 }
 
 export function getTechModifiers(nation: NationState) {
-  const unlockedSet = new Set(nation.tech.unlocked);
   const attackMult: Record<string, number> = {};
   const hpMult: Record<string, number> = {};
   const unlockedUnits = new Set<UnitType>();
@@ -68,24 +81,35 @@ export function getTechModifiers(nation: NationState) {
   let unlocksNuclear = false;
 
   for (const node of TECH_NODES) {
-    if (!unlockedSet.has(node.id)) continue;
+    const lvl = getNationTechLevel(nation, node.id);
+    if (lvl <= 0) continue;
     const e = node.effects;
-    if (e.incomeMult) incomeMult *= e.incomeMult;
-    if (e.speedMult) speedMult *= e.speedMult;
-    if (e.fortBonus) fortBonus += e.fortBonus;
+    const extraLevels = Math.max(0, lvl - 1);
+    const stepAtk = node.levelStepAtk ?? 0.06;
+    const stepHp = node.levelStepHp ?? 0.06;
+
+    if (e.incomeMult) incomeMult *= e.incomeMult + extraLevels * 0.03;
+    if (e.speedMult) speedMult *= e.speedMult + extraLevels * 0.015;
+    if (e.fortBonus) fortBonus += e.fortBonus + extraLevels * 0.025;
     if (e.visionBonus) visionBonus += e.visionBonus;
-    if (e.unlocksUnit) unlockedUnits.add(e.unlocksUnit);
+    if (e.unlocksUnit) {
+      unlockedUnits.add(e.unlocksUnit);
+      if (extraLevels > 0) {
+        attackMult[e.unlocksUnit] = (attackMult[e.unlocksUnit] ?? 1) * (1 + extraLevels * stepAtk);
+        hpMult[e.unlocksUnit] = (hpMult[e.unlocksUnit] ?? 1) * (1 + extraLevels * stepHp);
+      }
+    }
     if (e.unlocksMissile) unlockedMissiles.add(e.unlocksMissile);
     if (e.unlocksLoadout) unlockedLoadouts.add(e.unlocksLoadout);
     if (e.unlocksNuclear) unlocksNuclear = true;
     if (e.attackMult) {
       for (const [k, v] of Object.entries(e.attackMult)) {
-        attackMult[k] = (attackMult[k] ?? 1) * v;
+        attackMult[k] = (attackMult[k] ?? 1) * (v + extraLevels * stepAtk);
       }
     }
     if (e.hpMult) {
       for (const [k, v] of Object.entries(e.hpMult)) {
-        hpMult[k] = (hpMult[k] ?? 1) * v;
+        hpMult[k] = (hpMult[k] ?? 1) * (v + extraLevels * stepHp);
       }
     }
   }
@@ -102,6 +126,38 @@ export function getTechModifiers(nation: NationState) {
     unlockedLoadouts,
     unlocksNuclear,
   };
+}
+
+const INFANTRY_CLASS: Set<UnitType> = new Set(['infantry', 'mechanized', 'naval_infantry', 'special_forces']);
+const ARMOR_CLASS: Set<UnitType> = new Set(['tank', 'tank_destroyer', 'recon', 'mechanized']);
+const HELI_CLASS: Set<UnitType> = new Set(['gunship', 'attack_heli']);
+const FIXED_AIR_CLASS: Set<UnitType> = new Set(['fighter', 'strike_fighter', 'bomber', 'stealth_fighter', 'awacs', 'uav']);
+
+export function getDoctrineUnitStats(doctrine: MilitaryDoctrine | undefined, unitType: UnitType) {
+  const cfg = DOCTRINE_CONFIG[doctrine ?? 'european']?.unitBonuses[unitType];
+  return {
+    hpMult: cfg?.hpMult ?? 1,
+    hpFlat: cfg?.hpFlat ?? 0,
+    speedMult: cfg?.speedMult ?? 1,
+  };
+}
+
+export function getDoctrineAttackMult(
+  doctrine: MilitaryDoctrine | undefined,
+  attackerType: UnitType,
+  defenderType: UnitType
+): number {
+  const bonus = DOCTRINE_CONFIG[doctrine ?? 'european']?.unitBonuses[attackerType];
+  if (!bonus) return 1;
+  let mult = 1;
+  if (bonus.vsInfantryMult && INFANTRY_CLASS.has(defenderType)) mult *= bonus.vsInfantryMult;
+  if (bonus.vsArmorMult && ARMOR_CLASS.has(defenderType)) mult *= bonus.vsArmorMult;
+  if (bonus.vsHeliMult && HELI_CLASS.has(defenderType)) mult *= bonus.vsHeliMult;
+  if (bonus.vsAirMult && FIXED_AIR_CLASS.has(defenderType)) mult *= bonus.vsAirMult;
+  if (bonus.vsAirAndHeliMult && (FIXED_AIR_CLASS.has(defenderType) || HELI_CLASS.has(defenderType))) {
+    mult *= bonus.vsAirAndHeliMult;
+  }
+  return mult;
 }
 
 export function canAfford(resources: Resources, cost: Partial<Resources>): boolean {
@@ -153,7 +209,7 @@ export function getProvinceIncomePerHour(
   nation: NationState | undefined,
   state?: GameState
 ): Resources {
-  const industryMult = 1 + (pState.buildings.industry ?? 0) * 0.32;
+  const industryMult = 1 + (pState.buildings.industry ?? 0) * 0.32 + (pState.buildings.local_industry ?? 0) * 0.18;
   const recruitMult = 1 + (pState.buildings.recruiting ?? 0) * 0.25;
   const techMult = nation ? getTechModifiers(nation).incomeMult : 1;
   const moraleRatio = pState.maxHp > 0 ? Math.max(0, Math.min(1, pState.hp / pState.maxHp)) : 1;
@@ -170,6 +226,43 @@ export function getProvinceIncomePerHour(
     manpower: (def.baseIncome.manpower ?? 0) * mult * recruitMult,
     money: (def.baseIncome.money ?? 0) * mult,
   };
+}
+
+export function getProvinceHealingPerDay(
+  state: GameState | undefined,
+  pState: ProvinceState | undefined,
+  unitOwner: FactionId,
+  domain: Domain = 'land'
+): number {
+  if (!pState || pState.underAttackTimer > 0) return 0;
+  const pDef = PROVINCE_MAP[pState.id];
+  if (!pDef || pDef.isSea) return 0;
+  const isOwn = pState.owner === unitOwner;
+  const isCoalition = !isOwn && areCoalitionAllies(state, pState.owner, unitOwner);
+  if (!isOwn && !isCoalition) return 0;
+
+  let hpPerDay = HEALING_RATES_PER_DAY.cityBase;
+  hpPerDay += (pState.buildings.hospital ?? 0) * HEALING_RATES_PER_DAY.hospitalPerLevel;
+  if ((pState.buildings.fort ?? 0) > 0) {
+    hpPerDay += HEALING_RATES_PER_DAY.fortBonus;
+  }
+  if (domain === 'sea' && (pState.buildings.navalbase ?? 0) > 0) {
+    hpPerDay += HEALING_RATES_PER_DAY.basePortOrAirbase;
+  }
+  if (domain === 'air' && (pState.buildings.airbase ?? 0) > 0) {
+    hpPerDay += HEALING_RATES_PER_DAY.basePortOrAirbase;
+  }
+
+  return isCoalition ? hpPerDay * HEALING_RATES_PER_DAY.coalitionAlliedShare : hpPerDay;
+}
+
+export function getProvinceHealingPerHour(
+  state: GameState | undefined,
+  pState: ProvinceState | undefined,
+  unitOwner: FactionId,
+  domain: Domain = 'land'
+): number {
+  return getProvinceHealingPerDay(state, pState, unitOwner, domain) / 24;
 }
 
 export function getNationIncomePerHour(state: GameState, factionId: FactionId): Resources {
@@ -298,29 +391,41 @@ export function canStartResearchNode(
   techId: string,
   nation: NationState,
   currentDay: number
-): { ok: boolean; reason?: string } {
+): { ok: boolean; reason?: string; nextLevel?: number; effectiveUnlockDay?: number } {
   const node = TECH_MAP[techId];
   if (!node) return { ok: false, reason: 'Technology not found' };
-  if (nation.tech.unlocked.includes(techId)) return { ok: false, reason: 'Already researched' };
+  const currentLvl = getNationTechLevel(nation, techId);
+  const maxLvl = getTechMaxLevel(techId);
+  if (currentLvl >= maxLvl) return { ok: false, reason: `Max Lv.${maxLvl} researched` };
   if (nation.tech.activeSlots.some((s) => s.techId === techId)) {
     return { ok: false, reason: 'Currently researching' };
   }
   if (nation.tech.activeSlots.length >= MAX_RESEARCH_SLOTS) {
     return { ok: false, reason: 'Both research slots occupied (max 2)' };
   }
-  if (currentDay < node.unlockDay) {
-    return { ok: false, reason: `Requires Day ${node.unlockDay} (Current Day ${currentDay})` };
+  const nextLevel = currentLvl + 1;
+  const effectiveDay = getEffectiveTechUnlockDay(techId, nextLevel, nation.militaryDoctrine ?? 'european');
+  if (currentDay < effectiveDay) {
+    return {
+      ok: false,
+      reason: `Requires Day ${effectiveDay} for Lv.${nextLevel} (Current Day ${currentDay})`,
+      nextLevel,
+      effectiveUnlockDay: effectiveDay,
+    };
   }
-  for (const req of node.requires) {
-    if (!nation.tech.unlocked.includes(req)) {
-      const reqName = TECH_MAP[req]?.name ?? req;
-      return { ok: false, reason: `Requires ${reqName}` };
+  if (currentLvl === 0) {
+    for (const req of node.requires) {
+      if (getNationTechLevel(nation, req) <= 0) {
+        const reqName = TECH_MAP[req]?.name ?? req;
+        return { ok: false, reason: `Requires ${reqName}` };
+      }
     }
   }
-  if (!canAfford(nation.resources, node.cost)) {
-    return { ok: false, reason: 'Insufficient resources' };
+  const levelCost = getTechLevelCost(techId, nextLevel);
+  if (!canAfford(nation.resources, levelCost)) {
+    return { ok: false, reason: 'Insufficient resources', nextLevel, effectiveUnlockDay: effectiveDay };
   }
-  return { ok: true };
+  return { ok: true, nextLevel, effectiveUnlockDay: effectiveDay };
 }
 
 export function canRecruitUnit(
@@ -373,6 +478,7 @@ export function getArmyCombatStats(
 
   const atkTech = mods?.attackMult[unit.type] ?? 1;
   const speedTech = mods?.speedMult ?? 1;
+  const docStats = getDoctrineUnitStats(nation?.militaryDoctrine, unit.type);
   const boostMult = unit.boostActive ? 1.35 : 1;
 
   const attack = Math.round(
@@ -381,7 +487,7 @@ export function getArmyCombatStats(
   const defense = Math.round(
     def.defense * loadoutDef.defenseMult * (1 + unit.vetRank * 0.08) * Math.sqrt(sizeScale)
   );
-  const speed = Number((def.speed * speedTech * loadoutDef.speedMult * boostMult).toFixed(3));
+  const speed = Number((def.speed * speedTech * loadoutDef.speedMult * docStats.speedMult * boostMult).toFixed(3));
 
   return {
     attack,
@@ -400,10 +506,28 @@ export function estimateEdgeTravelSec(
   const fromDef = PROVINCE_MAP[fromId];
   const toDef = PROVINCE_MAP[toId];
   if (!fromDef || !toDef) return 10;
+  const uDef = UNIT_DEFS[unit.type];
   const speedTech = nation ? getTechModifiers(nation).speedMult : 1;
   const loadoutSpeed = LOADOUT_DEFS[unit.loadout ?? 'standard'].speedMult;
+  const docSpeed = getDoctrineUnitStats(nation?.militaryDoctrine, unit.type).speedMult;
   const boostMult = unit.boostActive ? 1.35 : 1;
-  const speed = UNIT_DEFS[unit.type].speed * speedTech * loadoutSpeed * boostMult;
+
+  const terrain = TERRAIN_MODIFIERS[toDef.terrain ?? 'plains'];
+  let terrainSpeed = 1;
+  if (uDef.domain === 'land' && !toDef.isSea) terrainSpeed = terrain.landSpeedMult;
+  else if (uDef.domain === 'air') terrainSpeed = terrain.airSpeedMult;
+
+  const isRiverEdge = Boolean(
+    uDef.domain === 'land' &&
+      !fromDef.isSea &&
+      !toDef.isSea &&
+      (fromDef.riverCrossings?.includes(toId) || toDef.riverCrossings?.includes(fromId))
+  );
+  const ignoresRiver =
+    unit.type === 'naval_infantry' || (nation ? getNationTechLevel(nation, 'arm_amphibious') >= 1 : false);
+  const riverSpeed = isRiverEdge && !ignoresRiver ? RIVER_CROSSING_MODIFIER.speedMult : 1;
+
+  const speed = uDef.speed * speedTech * loadoutSpeed * docSpeed * terrainSpeed * riverSpeed * boostMult;
   const dLat = toDef.lat - fromDef.lat;
   const dLng = toDef.lng - fromDef.lng;
   const distDeg = Math.max(2.5, Math.hypot(dLat, dLng * 0.89));
@@ -442,7 +566,8 @@ export function computeAttackDamage(
   const dLoadout = LOADOUT_DEFS[defender.loadout ?? 'standard'];
 
   const techAtk = aMods?.attackMult[attacker.type] ?? 1;
-  const bonus = aDef.bonusVs[defender.type] ?? 1;
+  const docMult = getDoctrineAttackMult(attackerNation?.militaryDoctrine, attacker.type, defender.type);
+  const bonus = (aDef.bonusVs[defender.type] ?? 1) * docMult;
   const vetBonus = 1 + attacker.vetRank * 0.12;
   const healthFactor = 0.55 + 0.45 * (attacker.hp / Math.max(1, attacker.maxHp));
   const sizeFactor = Math.sqrt(Math.max(1, attacker.size ?? 1));
@@ -453,9 +578,22 @@ export function computeAttackDamage(
   } else if (aDef.domain === 'air') {
     officerAtk += getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'air');
   }
-  if (attacker.type === 'artillery') {
+  if (attacker.type === 'artillery' || attacker.type === 'towed_artillery') {
     officerAtk += getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'range');
   }
+
+  const defProvDef = defenderProvince ? PROVINCE_MAP[defenderProvince.id] : undefined;
+  const atkProvDef = PROVINCE_MAP[attacker.fromProvinceId ?? attacker.provinceId];
+  const crossingRiver = Boolean(
+    aDef.domain === 'land' &&
+      atkProvDef &&
+      defProvDef &&
+      (atkProvDef.riverCrossings?.includes(defProvDef.id) || defProvDef.riverCrossings?.includes(atkProvDef.id))
+  );
+  const ignoresRiver =
+    attacker.type === 'naval_infantry' ||
+    (attackerNation ? getNationTechLevel(attackerNation, 'arm_amphibious') >= 1 : false);
+  const riverAtkMult = crossingRiver && !ignoresRiver ? RIVER_CROSSING_MODIFIER.attackMult : 1;
 
   const rawAttack =
     aDef.attack *
@@ -465,14 +603,18 @@ export function computeAttackDamage(
     healthFactor *
     sizeFactor *
     aLoadout.attackMult *
+    riverAtkMult *
     (1 + officerAtk);
 
   const fortLevel = defenderProvince?.buildings.fort ?? 0;
+  const terrainDef = defProvDef && !defProvDef.isSea && dDef.domain === 'land'
+    ? TERRAIN_MODIFIERS[defProvDef.terrain ?? 'plains'].defenseBonus
+    : 0;
   const bypass = Math.min(0.65, aLoadout.fortBypass + (attacker.type === 'special_forces' ? 0.35 : 0));
   const officerDef = getOfficerBonusAtProvince(state, defender.owner, defenderProvince?.id, 'defense');
   const rawFortMitigation = Math.min(
-    0.75,
-    fortLevel * 0.14 + (dMods?.fortBonus ?? 0) + officerDef
+    0.78,
+    fortLevel * 0.14 + terrainDef * 0.55 + (dMods?.fortBonus ?? 0) + officerDef
   );
   const fortMitigation = rawFortMitigation * (1 - bypass);
   const armorFactor = 1 - Math.min(0.45, (dDef.defense * dLoadout.defenseMult) / 100);
@@ -483,17 +625,24 @@ export function computeAttackDamage(
 export function getAntiAirInterceptChance(
   state: GameState,
   targetProvinceId: string,
-  defenderOwner: FactionId
+  defenderOwner: FactionId,
+  respectReloadCooldown = true
 ): number {
   const pState = state.provinces[targetProvinceId];
   const pDef = PROVINCE_MAP[targetProvinceId];
   if (!pState || !pDef) return 0;
 
-  let chance = (pState.buildings.antiair ?? 0) * 0.18;
+  let chance = 0;
+  if (!respectReloadCooldown || (pState.aaCooldownSec ?? 0) <= 0) {
+    chance += (pState.buildings.antiair ?? 0) * 0.18;
+  }
 
   const nearbyIds = new Set<string>([targetProvinceId, ...pDef.neighbors]);
   for (const u of state.units) {
-    if (u.hp <= 0 || u.owner !== defenderOwner) continue;
+    if (u.hp <= 0) continue;
+    const isDefenderOrCoalition = u.owner === defenderOwner || areCoalitionAllies(state, u.owner, defenderOwner);
+    if (!isDefenderOrCoalition) continue;
+    if (respectReloadCooldown && (u.aaCooldownSec ?? 0) > 0) continue;
     const aa = UNIT_DEFS[u.type].antiAirPower ?? 0;
     if (aa <= 0) continue;
     if (u.provinceId === targetProvinceId) chance += aa;
@@ -559,6 +708,7 @@ export function getSpectatorWinner(state: GameState): FactionId | null {
 export function isHostile(state: GameState, a: FactionId, b: FactionId): boolean {
   if (a === b) return false;
   if (a === NEUTRAL_FACTION_ID || b === NEUTRAL_FACTION_ID) return false;
+  if (areCoalitionAllies(state, a, b)) return false;
   return state.nations[a]?.diplomacy[b] === 'war' || state.nations[b]?.diplomacy[a] === 'war';
 }
 
@@ -566,6 +716,7 @@ export function canCaptureProvince(unit: UnitEntity, pState: ProvinceState, stat
   const def = PROVINCE_MAP[pState.id];
   if (!def || def.isSea) return false;
   if (pState.owner === unit.owner) return false;
+  if (areCoalitionAllies(state, unit.owner, pState.owner)) return false;
   const uDef = UNIT_DEFS[unit.type];
   if (uDef.domain !== 'land') return false;
   if (pState.owner === NEUTRAL_FACTION_ID) return true;

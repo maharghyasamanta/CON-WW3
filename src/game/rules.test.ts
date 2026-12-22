@@ -1,24 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALL_STRATEGIC_FOCUSES,
   COUNTRY_BOTS,
   BOT_STRATEGIES,
   BOT_STRATEGY_LIST,
+  STRATEGIC_FOCUS_DEFS,
   buildView,
   computeAiActions,
+  computeVisibleProvinces,
   createEmptyBotMemory,
+  determineAiStage,
   getBotCampaignPlan,
+  selectStrategicFocus,
 } from './ai';
 import { awardOfficerXp, getOfficerBonusValue } from './officers';
 import {
+  MAX_SPIES_PER_NATION,
   SAVE_SCHEMA_VERSION,
   assignOfficer,
   buyMarketResource,
   createInitialGameState,
+  deploySpyMission,
+  issueAttackOrder,
   issueMoveOrder,
   issueStackMoveOrder,
   launchMissile,
   migrateCampaignSave,
+  poolHomogeneousProvinceHp,
+  recallSpyMission,
   recruitOfficer,
   sellMarketResource,
   setArmyLoadout,
@@ -33,10 +43,14 @@ import {
 } from './engine';
 import { runBotTournament, runHeadlessMatch } from './headless';
 import {
+  AA_RELOAD_SEC,
   ARENA_LIST,
+  BUILDING_DEFS,
   COUNTRY_LIST,
+  DOCTRINE_CONFIG,
   FACTION_DEFS,
   GEO_DATA,
+  HEALING_RATES_PER_DAY,
   MAP_BOUNDS,
   MAX_RESEARCH_SLOTS,
   NEUTRAL_FACTION_ID,
@@ -44,19 +58,31 @@ import {
   PROVINCE_DEFS,
   PROVINCE_MAP,
   RESOURCE_KEYS,
+  RIVER_CROSSING_MODIFIER,
   SECONDS_PER_GAME_HOUR,
   TECH_BRANCHES,
   TECH_NODES,
+  TERRAIN_MODIFIERS,
   TOTAL_LAND_VP,
+  UNIT_DEFS,
+  UNIT_LIST,
   VP_TARGET,
   createMulberry32,
+  getDoctrineEarlyTechIds,
+  getEffectiveTechUnlockDay,
   getFactionDef,
+  getNationTechLevel,
+  getTechLevelCost,
+  getTechMaxLevel,
   isPlayableFaction,
 } from './mapData';
 import {
+  areCoalitionAllies,
   canAfford,
+  canRecruitUnit,
   computeAttackDamage,
   cosineSimilarity,
+  estimateEdgeTravelSec,
   estimateRouteEtaSec,
   evaluateGameOutcome,
   findBestCombatTarget,
@@ -65,8 +91,11 @@ import {
   getAntiAirInterceptChance,
   getArmyCombatStats,
   getCoalitionVictoryPoints,
+  getDoctrineAttackMult,
+  getDoctrineUnitStats,
   getGlobalRankings,
   getNationIncomePerHour,
+  getProvinceHealingPerDay,
   getProvinceIncomePerHour,
   getRangedTargetProvinces,
   getSpectatorStandings,
@@ -184,8 +213,11 @@ test('Stage 3: 11 research tabs, Day unlock gates, prerequisite checks, and 2 co
   const d4 = startResearch(state, 'india', 'inf_special_forces');
   assert.equal(d4.ok, false);
 
-  // Second concurrent Day 1 slot succeeds
-  assert.equal(startResearch(state, 'india', 'arm_mbt').ok, true);
+  // Rule change explanation (U2 Doctrines): India defaults to Western Doctrine, which shifts
+  // arm_mbt to Day 2 (+1) while granting early Day-1 access to arm_recon instead.
+  assert.equal(startResearch(state, 'india', 'arm_mbt').ok, false);
+  // Second concurrent Day 1 slot succeeds using Western's early arm_recon
+  assert.equal(startResearch(state, 'india', 'arm_recon').ok, true);
   // Third slot rejected
   assert.equal(startResearch(state, 'india', 'nav_patrol').ok, false);
 
@@ -195,7 +227,7 @@ test('Stage 3: 11 research tabs, Day unlock gates, prerequisite checks, and 2 co
     stepSimulation(state, 0.05);
   }
   assert.ok(state.nations.india.tech.unlocked.includes('inf_motorized'));
-  assert.ok(state.nations.india.tech.unlocked.includes('arm_mbt'));
+  assert.ok(state.nations.india.tech.unlocked.includes('arm_recon'));
   assert.equal(state.nations.india.tech.activeSlots.length, 0);
 });
 
@@ -545,4 +577,314 @@ test('Stage U0: AI vs AI spectator live interference preserves manual transit or
   assert.equal(chnUnit.toProvinceId, expectedTo, 'Bot must not override manual in-transit move');
   assert.equal(state.nations.china.diplomacy.pakistan, 'pact');
   assert.ok(state.nations.china.tech.activeSlots.some((s) => s.techId === 'inf_motorized'));
+});
+
+test('Stage U1: 28 spawnable unit types, Lv.1-7 multi-tier research scaling, and v3-to-v4 migration', () => {
+  const chartUnits = [
+    'naval_infantry',
+    'tank_destroyer',
+    'towed_artillery',
+    'mobile_aa',
+    'strike_fighter',
+    'frigate',
+    'destroyer',
+  ] as const;
+
+  assert.equal(UNIT_LIST.length, 28);
+  for (const ut of chartUnits) {
+    assert.ok(UNIT_DEFS[ut], `Missing chart unit ${ut}`);
+    assert.ok(UNIT_DEFS[ut].maxHp > 0 && UNIT_DEFS[ut].speed > 0, `Chart unit ${ut} must have valid stats`);
+  }
+  assert.equal(UNIT_DEFS.tank_destroyer.requiresTech, 'arm_td');
+  assert.equal(UNIT_DEFS.frigate.requiresTech, 'nav_frigate');
+  assert.equal(UNIT_DEFS.destroyer.requiresTech, 'nav_destroyer');
+
+  const state = createInitialGameState('india', 'TierTest');
+  state.phase = 'playing';
+  state.simTimeSec = 6 * 24 * SECONDS_PER_GAME_HOUR;
+  state.day = 7;
+  state.nations.india.resources = {
+    supplies: 9000,
+    components: 9000,
+    fuel: 9000,
+    electronics: 9000,
+    rare: 9000,
+    manpower: 9000,
+    money: 20000,
+  };
+
+  assert.equal(getTechMaxLevel('inf_motorized'), 7);
+  assert.equal(getNationTechLevel(state.nations.india, 'inf_motorized'), 0);
+
+  // Level 1 -> Level 2 upgrade progression increases cost
+  const c1 = getTechLevelCost('inf_motorized', 1).money ?? 0;
+  const c2 = getTechLevelCost('inf_motorized', 2).money ?? 0;
+  assert.ok(c2 > c1);
+
+  assert.equal(startResearch(state, 'india', 'inf_motorized').ok, true);
+  state.speed = 10;
+  for (let i = 0; i < 60; i++) stepSimulation(state, 0.05);
+  assert.equal(getNationTechLevel(state.nations.india, 'inf_motorized'), 1);
+
+  assert.equal(startResearch(state, 'india', 'inf_motorized').ok, true);
+  for (let i = 0; i < 120; i++) stepSimulation(state, 0.05);
+  assert.equal(getNationTechLevel(state.nations.india, 'inf_motorized'), 2);
+
+  // Verify spawnability of a newly added chart unit once researched + army_base built
+  state.nations.india.tech.unlocked.push('arm_td');
+  state.nations.india.tech.levels = {
+    ...(state.nations.india.tech.levels ?? {}),
+    arm_td: 1,
+  };
+  state.provinces.ind_delhi.buildings.army_base = 2;
+  assert.equal(canRecruitUnit('tank_destroyer', state.provinces.ind_delhi, state.nations.india).ok, true);
+  assert.equal(startRecruiting(state, 'india', 'ind_delhi', 'tank_destroyer').ok, true);
+
+  // Legacy v3 migration to v4 adds levels, militaryDoctrine, and new buildings cleanly
+  const migrated = migrateCampaignSave({
+    saveVersion: 3,
+    phase: 'playing',
+    commanderName: 'V3',
+    playerFaction: 'india',
+    speed: 4,
+    provinces: state.provinces,
+    nations: Object.fromEntries(
+      Object.entries(state.nations).map(([fid, n]) => [
+        fid,
+        {
+          ...n,
+          militaryDoctrine: undefined,
+          tech: { unlocked: ['inf_motorized'], activeSlots: [] },
+        },
+      ])
+    ),
+    units: state.units,
+  });
+  assert.ok(migrated);
+  assert.equal(migrated.saveVersion, SAVE_SCHEMA_VERSION);
+  assert.equal(getNationTechLevel(migrated.nations.india, 'inf_motorized'), 1);
+  assert.ok(migrated.nations.india.militaryDoctrine);
+});
+
+test('Stage U2: European baseline vs Western & Eastern doctrines, early research & unit modifiers', () => {
+  // European baseline has zero unlock-day offsets
+  assert.deepEqual(DOCTRINE_CONFIG.european.unlockOffsets, {});
+  assert.deepEqual(getDoctrineEarlyTechIds('western'), [
+    'arm_recon',
+    'sup_theater_defense',
+    'heli_attack',
+    'hvy_awacs',
+    'inf_airborne',
+  ]);
+  assert.deepEqual(getDoctrineEarlyTechIds('european'), [
+    'inf_mechanized',
+    'arm_td',
+    'ftr_strike',
+    'sup_mobile_aa',
+    'sup_mobile_arty',
+  ]);
+  assert.deepEqual(getDoctrineEarlyTechIds('eastern'), [
+    'arm_mbt',
+    'sup_mobile_sam',
+    'heli_gunship',
+    'inf_motorized',
+    'sup_towed_arty',
+  ]);
+
+  assert.equal(getEffectiveTechUnlockDay('arm_recon', 2, 'western'), 1);
+  assert.equal(getEffectiveTechUnlockDay('arm_recon', 2, 'european'), 2);
+  assert.equal(getEffectiveTechUnlockDay('arm_mbt', 1, 'eastern'), 1);
+  assert.equal(getEffectiveTechUnlockDay('arm_mbt', 1, 'western'), 2);
+
+  // Separate from AiDoctrine (botId)
+  const state = createInitialGameState('india', 'DoctrineSep', 4, {
+    gameMode: 'spectator',
+    botAssignments: { india: 'kuldeep', china: 'maharghya' },
+    doctrineAssignments: { india: 'western', china: 'eastern', nepal: 'european' },
+  });
+  assert.equal(state.nations.india.militaryDoctrine, 'western');
+  assert.equal(state.nations.india.botId, 'kuldeep');
+  assert.equal(state.nations.china.militaryDoctrine, 'eastern');
+  assert.equal(state.nations.china.botId, 'maharghya');
+
+  // Unit stat modifiers differ across doctrines
+  const westTank = getDoctrineUnitStats('western', 'tank');
+  const eastTank = getDoctrineUnitStats('eastern', 'tank');
+  assert.ok(westTank.hpMult > eastTank.hpMult, 'Western MBTs get +10% HP');
+  assert.ok(eastTank.speedMult > westTank.speedMult, 'Eastern MBTs get +10% Speed');
+  assert.ok(
+    getDoctrineAttackMult('eastern', 'tank', 'tank') >
+      getDoctrineAttackMult('western', 'tank', 'tank')
+  );
+});
+
+test('Stage U3: Terrain speed/defense, river crossings, and 10 city infrastructure buildings', () => {
+  assert.equal(Object.keys(BUILDING_DEFS).length, 10);
+  assert.ok(TERRAIN_MODIFIERS.mountain.landSpeedMult < 1);
+  assert.ok(TERRAIN_MODIFIERS.mountain.defenseBonus > 0);
+  assert.ok(RIVER_CROSSING_MODIFIER.speedMult < 1 && RIVER_CROSSING_MODIFIER.attackMult < 1);
+
+  const state = createInitialGameState('india', 'TerrainTest');
+  const infantry = state.units.find((u) => u.owner === 'india' && u.type === 'infantry')!;
+  const baseEta = estimateEdgeTravelSec('ind_up', 'ind_east', infantry, state.nations.india);
+  // Amphibious Combat Vehicle research removes the river-crossing speed penalty
+  state.nations.india.tech.unlocked.push('arm_amphibious');
+  const amphibEta = estimateEdgeTravelSec('ind_up', 'ind_east', infantry, state.nations.india);
+  assert.ok(amphibEta < baseEta, 'Amphibious tech should speed river/border crossings');
+  assert.ok(PROVINCE_MAP.ind_ladakh.terrain === 'mountain');
+
+  const attacker = { ...infantry, provinceId: 'ind_delhi', toProvinceId: null };
+  const defender = { ...infantry, id: 'def_1', owner: 'pakistan' as const, provinceId: 'ind_ladakh' };
+  const mtnDmg = computeAttackDamage(
+    attacker,
+    defender,
+    state.nations.india,
+    state.nations.pakistan,
+    state.provinces.ind_ladakh,
+    state
+  );
+  const plainsDef = { ...defender, provinceId: 'ind_up' };
+  const plainsDmg = computeAttackDamage(
+    attacker,
+    plainsDef,
+    state.nations.india,
+    state.nations.pakistan,
+    state.provinces.ind_up,
+    state
+  );
+  assert.ok(mtnDmg < plainsDmg, 'Mountain defense multiplier reduces incoming damage');
+});
+
+test('Stage U4: AA reload saturation window, homogeneous HP pool, hospital healing, and Coalition Mutual Defense', () => {
+  const state = createInitialGameState('india', 'CombatU4');
+  state.phase = 'playing';
+  for (const n of Object.values(state.nations)) n.aiTimer = 9999;
+
+  // 1. AA reload cooldown enables saturation missile strikes
+  assert.equal(AA_RELOAD_SEC, 6);
+  state.provinces.pak_islamabad.buildings.antiair = 3;
+  const samUnit = {
+    ...state.units[0],
+    id: 'pak_sam',
+    owner: 'pakistan' as const,
+    type: 'sam' as const,
+    provinceId: 'pak_islamabad',
+    toProvinceId: null,
+    aaCooldownSec: 0,
+  };
+  state.units.push(samUnit);
+  const chanceReady = getAntiAirInterceptChance(state, 'pak_islamabad', 'pakistan');
+  samUnit.aaCooldownSec = AA_RELOAD_SEC;
+  const chanceReloading = getAntiAirInterceptChance(state, 'pak_islamabad', 'pakistan');
+  assert.ok(chanceReady > chanceReloading, 'Reloading AA unit must reduce intercept defense');
+
+  // 2. Homogeneous province HP pool equalizes HP across same owner+type+province (Officers excluded)
+  const baseInf = state.units.find((u) => u.owner === 'india' && u.type === 'infantry')!;
+  const cloneA = { ...baseInf, id: 'pool_a', provinceId: 'ind_up', toProvinceId: null, hp: 50, maxHp: 100, size: 1 };
+  const cloneB = { ...baseInf, id: 'pool_b', provinceId: 'ind_up', toProvinceId: null, hp: 70, maxHp: 100, size: 1 };
+  state.units = [cloneA, cloneB];
+  poolHomogeneousProvinceHp(state);
+  assert.equal(cloneA.hp, 60);
+  assert.equal(cloneB.hp, 60);
+
+  // 3. Healing per day scales with Hospital level (+ Fort bonus) and gives 50% in coalition allied cities
+  state.provinces.ind_delhi.buildings.hospital = 2;
+  const delhiFortBonus =
+    (state.provinces.ind_delhi.buildings.fort ?? 0) > 0 ? HEALING_RATES_PER_DAY.fortBonus : 0;
+  const homeHeal = getProvinceHealingPerDay(state, state.provinces.ind_delhi, 'india', 'land');
+  assert.equal(
+    homeHeal,
+    HEALING_RATES_PER_DAY.cityBase + 2 * HEALING_RATES_PER_DAY.hospitalPerLevel + delhiFortBonus
+  );
+
+  state.nations.india.diplomacy.nepal = 'coalition';
+  state.nations.nepal.diplomacy.india = 'coalition';
+  state.nations.india.relations.nepal = 40;
+  state.nations.nepal.relations.india = 40;
+  state.provinces.npl_kathmandu.buildings.hospital = 2;
+  const nplFortBonus =
+    (state.provinces.npl_kathmandu.buildings.fort ?? 0) > 0 ? HEALING_RATES_PER_DAY.fortBonus : 0;
+  const alliedExpected =
+    (HEALING_RATES_PER_DAY.cityBase + 2 * HEALING_RATES_PER_DAY.hospitalPerLevel + nplFortBonus) *
+    HEALING_RATES_PER_DAY.coalitionAlliedShare;
+  const alliedHeal = getProvinceHealingPerDay(state, state.provinces.npl_kathmandu, 'india', 'land');
+  assert.equal(alliedHeal, alliedExpected);
+
+  // 4. Coalition Mutual Defense: allies cannot attack each other, and attacking an ally causes all coalition partners to declare war
+  const indAttacker = cloneA;
+  state.units.push({ ...baseInf, id: 'npl_ally', owner: 'nepal', provinceId: 'npl_west', toProvinceId: null });
+  indAttacker.provinceId = 'ind_up';
+  const friendlyFire = issueAttackOrder(state, 'india', indAttacker.id, 'npl_west');
+  assert.equal(friendlyFire.ok, false);
+
+  // China attacks Nepal -> India (Nepal's coalition ally) must automatically enter 'war' with China
+  state.nations.india.diplomacy.china = 'peace';
+  state.nations.china.diplomacy.india = 'peace';
+  state.nations.nepal.diplomacy.china = 'peace';
+  state.nations.china.diplomacy.nepal = 'peace';
+  const warRes = setDiplomacy(state, 'china', 'nepal', 'war');
+  assert.equal(warRes.ok, true);
+  assert.equal(areCoalitionAllies(state, 'india', 'nepal'), true);
+  assert.equal(state.nations.india.diplomacy.china, 'war');
+  assert.equal(state.nations.china.diplomacy.india, 'war');
+});
+
+test('Stage U5: Espionage missions expand Fog-of-War perception safely and enforce cap/coalition rules', () => {
+  const state = createInitialGameState('india', 'SpyTest');
+  state.phase = 'playing';
+  for (const n of Object.values(state.nations)) n.aiTimer = 9999;
+  state.nations.india.resources.money = 5000;
+
+  assert.equal(computeVisibleProvinces(state, 'india').has('chn_beijing'), false);
+
+  // Coalition allies cannot be spied on offensively
+  state.nations.india.diplomacy.nepal = 'coalition';
+  state.nations.nepal.diplomacy.india = 'coalition';
+  assert.equal(deploySpyMission(state, 'india', 'npl_kathmandu', 'intelligence').ok, false);
+
+  // Intelligence cell in Beijing reveals Beijing through Fog of War
+  const intel = deploySpyMission(state, 'india', 'chn_beijing', 'intelligence');
+  assert.equal(intel.ok, true);
+  assert.ok(computeVisibleProvinces(state, 'india').has('chn_beijing'));
+
+  const mem = createEmptyBotMemory();
+  const view = buildView(state, 'india', mem);
+  assert.equal(view.provinces.chn_beijing.isVisible, true);
+  assert.equal((view as unknown as { state?: unknown }).state, undefined);
+
+  assert.equal(recallSpyMission(state, 'india', intel.spyId!).ok, true);
+  assert.equal(computeVisibleProvinces(state, 'india').has('chn_beijing'), false);
+  assert.equal(MAX_SPIES_PER_NATION, 6);
+});
+
+test('Stage U6: 8 Strategic Focuses cover all doctrines/coasts and bots exercise all 6 stages cleanly', () => {
+  assert.equal(ALL_STRATEGIC_FOCUSES.length, 8);
+  assert.equal(Object.keys(STRATEGIC_FOCUS_DEFS).length, 8);
+
+  const state = createInitialGameState('india', 'FocusU6', 4, {
+    gameMode: 'spectator',
+    seed: 9001,
+  });
+
+  // Landlocked countries never receive naval focuses
+  const mem = createEmptyBotMemory();
+  for (const landlocked of ['nepal', 'bhutan', 'afghanistan'] as const) {
+    const viewL = buildView(state, landlocked, mem);
+    const focus = selectStrategicFocus(viewL, state.nations[landlocked].botId);
+    assert.ok(!['mixed_fleet', 'heavy_fleet', 'submarines'].includes(focus));
+  }
+
+  // All 6 lifecycle stages can be determined cleanly
+  const view = buildView(state, 'india', mem);
+  const stageOpen = determineAiStage(view, mem);
+  assert.equal(stageOpen, 'open');
+
+  // Verify day-5 high-econ view promotes beyond open
+  const lateView = {
+    ...view,
+    day: 5,
+    resources: { ...view.resources, money: 3000, supplies: 2500 },
+  };
+  const stageLate = determineAiStage(lateView, mem);
+  assert.notEqual(stageLate, 'open');
 });

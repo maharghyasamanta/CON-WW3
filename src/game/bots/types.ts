@@ -1,12 +1,18 @@
 import {
+  AiLifecycleStage,
   BotStrategyId,
   BuildingType,
   DiplomaticStatus,
   FactionId,
   LoadoutId,
   MarketState,
+  MilitaryDoctrine,
   MissileKind,
+  ProvinceTerrain,
   Resources,
+  SpyMission,
+  SpyMissionType,
+  StrategicFocusId,
   TechState,
   TradeableResourceKey,
   UnitType,
@@ -27,7 +33,8 @@ export interface AiAction {
     | 'tribute'
     | 'market_buy'
     | 'market_sell'
-    | 'loadout';
+    | 'loadout'
+    | 'spy_deploy';
   factionId: FactionId;
   provinceId?: string;
   unitType?: UnitType;
@@ -42,6 +49,7 @@ export interface AiAction {
   marketResource?: TradeableResourceKey;
   marketAmount?: number;
   loadout?: LoadoutId;
+  spyType?: SpyMissionType;
 }
 
 export interface PerceivedUnit {
@@ -56,6 +64,7 @@ export interface PerceivedUnit {
   loadout: LoadoutId;
   toProvinceId: string | null;
   vetRank: number;
+  aaCooldownSec?: number;
 }
 
 export interface PerceivedProvince {
@@ -63,6 +72,8 @@ export interface PerceivedProvince {
   isSea: boolean;
   isCoastal: boolean;
   isCapital: boolean;
+  terrain: ProvinceTerrain;
+  riverCrossings: string[];
   vpValue: number;
   neighbors: string[];
   seaNeighbors: string[];
@@ -75,6 +86,8 @@ export interface PerceivedProvince {
   moralePct: number | null;
   /** Exact only for own provinces. */
   productionQueueLen: number | null;
+  /** AA reload cooldown seconds if visible. */
+  aaCooldownSec: number;
   /** True only for own/visible provinces currently under attack. */
   underAttack: boolean;
 }
@@ -124,6 +137,9 @@ export interface CountryView {
   hour: number;
   hourIndex: number;
   doctrine: 'expansionist' | 'naval' | 'fortified';
+  militaryDoctrine: MilitaryDoctrine;
+  strategicFocus?: StrategicFocusId;
+  aiStage: AiLifecycleStage;
   vpTarget: number;
   resources: Resources;
   market: MarketState;
@@ -132,6 +148,7 @@ export interface CountryView {
   relations: Record<FactionId, number>;
   ownOfficerIds: string[];
   ownOfficers: Array<{ id: string; provinceId: string; level: number }>;
+  ownSpies: SpyMission[];
   visibleProvinceIds: Set<string>;
   provinces: Record<string, PerceivedProvince>;
   ownUnits: PerceivedUnit[];
@@ -190,4 +207,8 @@ export interface BotStrategy {
     perception: CountryPerception,
     rng: () => number
   ): { unitId: string; loadout: LoadoutId } | null;
+  pickSpy?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { provinceId: string; spyType: SpyMissionType } | null;
 }

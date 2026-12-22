@@ -20,6 +20,7 @@ import {
   RESOURCE_KEYS,
   RESOURCE_META,
   TECH_MAP,
+  TERRAIN_MODIFIERS,
   UNIT_DEFS,
   UNIT_LIST,
   getFactionDef,
@@ -30,6 +31,7 @@ import {
   formatDuration,
   getBuildingCost,
   getProvinceDistanceHops,
+  getProvinceHealingPerDay,
   getProvinceIncomePerHour,
 } from '../game/rules';
 import { BuildingType, GameState, MissileKind, UnitType } from '../game/types';
@@ -111,6 +113,9 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
   const siloLvl = pState.buildings.silo ?? 0;
   const morale = Math.round(pState.hp);
   const insurgencyRisk = morale < INSURGENCY_MORALE_THRESHOLD && !pDef.isSea;
+  const terrainDef = TERRAIN_MODIFIERS[pDef.terrain ?? 'plains'];
+  const healPerDay = getProvinceHealingPerDay(gameState, pState, gameState.playerFaction, 'land');
+  const aaReloadSec = Math.ceil(pState.aaCooldownSec ?? 0);
 
   const selectedMissileDef = MISSILE_DEFS[missileKind];
   const missileTargets =
@@ -149,7 +154,10 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
             )}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            {ownerDef.name} · {pDef.isSea ? 'Sea Zone' : pDef.isCoastal ? 'Coastal City' : 'Inland Sector'}
+            {ownerDef.name} ·{' '}
+            {pDef.isSea
+              ? 'Sea Zone'
+              : `${pDef.isCoastal ? 'Coastal City' : 'Inland'} · ${terrainDef.label}`}
           </div>
         </div>
         <button
@@ -164,7 +172,7 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
 
       {/* Scrollable Body */}
       <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
-        {/* Morale & Capture Status */}
+        {/* Morale, Terrain & Capture Status */}
         {!pDef.isSea && (
           <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
             <div className="flex items-center justify-between">
@@ -185,6 +193,32 @@ export const ProvincePanel: React.FC<ProvincePanelProps> = ({
                 style={{ width: `${morale}%` }}
               />
             </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <span
+                title={terrainDef.summary}
+                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700"
+              >
+                {terrainDef.label} ({Math.round(terrainDef.landSpeedMult * 100)}% spd
+                {terrainDef.defenseBonus > 0 ? ` · +${Math.round(terrainDef.defenseBonus * 100)}% def` : ''})
+              </span>
+              {(pDef.riverCrossings?.length ?? 0) > 0 && (
+                <span className="rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700">
+                  River Crossings
+                </span>
+              )}
+              {healPerDay > 0 && (
+                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono-nums font-semibold text-emerald-700">
+                  Heal +{Math.round(healPerDay * 10) / 10} HP/d
+                </span>
+              )}
+              {aaReloadSec > 0 && (
+                <span className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-mono-nums font-semibold text-amber-800">
+                  AA Reload {aaReloadSec}s
+                </span>
+              )}
+            </div>
+
             {insurgencyRisk && (
               <div className="flex items-center gap-1.5 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />

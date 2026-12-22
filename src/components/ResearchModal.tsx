@@ -1,15 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Clock, FlaskConical, Lock, X } from 'lucide-react';
 import {
+  DOCTRINE_CONFIG,
   MAX_RESEARCH_SLOTS,
   RESOURCE_KEYS,
   RESOURCE_META,
   TECH_BRANCHES,
   TECH_MAP,
   TECH_NODES,
+  getDoctrineEarlyTechIds,
+  getEffectiveTechUnlockDay,
+  getNationTechLevel,
+  getTechLevelCost,
+  getTechLevelSec,
+  getTechMaxLevel,
 } from '../game/mapData';
 import { canStartResearchNode, formatDuration } from '../game/rules';
-import { GameState, TechBranch, TechNode } from '../game/types';
+import { GameState, MilitaryDoctrine, TechBranch, TechNode } from '../game/types';
 
 interface ResearchModalProps {
   gameState: GameState;
@@ -18,12 +25,12 @@ interface ResearchModalProps {
 }
 
 const DAYS = [1, 2, 3, 4, 5, 6, 7];
-const COL_WIDTH = 162;
-const ROW_HEIGHT = 76;
+const COL_WIDTH = 178;
+const ROW_HEIGHT = 84;
 const TREE_PAD_X = 28;
 const TREE_PAD_Y = 16;
-const NODE_W = 138;
-const NODE_H = 62;
+const NODE_W = 154;
+const NODE_H = 68;
 
 export const ResearchModal: React.FC<ResearchModalProps> = ({
   gameState,
@@ -32,6 +39,9 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
 }) => {
   const [activeBranch, setActiveBranch] = useState<TechBranch>('infantry');
   const nation = gameState.nations[gameState.playerFaction];
+  const doctrine: MilitaryDoctrine = nation.militaryDoctrine ?? 'european';
+  const doctrineDef = DOCTRINE_CONFIG[doctrine];
+  const earlyTechSet = useMemo(() => new Set(getDoctrineEarlyTechIds(doctrine)), [doctrine]);
 
   const branchNodes = useMemo(
     () => TECH_NODES.filter((n) => n.branch === activeBranch),
@@ -57,7 +67,8 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
 
     for (const n of branchNodes) {
       const row = Math.max(0, lines.indexOf(n.lineId));
-      let col = Math.max(0, Math.min(DAYS.length - 1, n.unlockDay - 1));
+      const effLv1Day = getEffectiveTechUnlockDay(n.id, 1, doctrine);
+      let col = Math.max(0, Math.min(DAYS.length - 1, effLv1Day - 1));
       while (occupied.has(`${col}:${row}`) && col < DAYS.length) {
         col += 1;
       }
@@ -73,24 +84,36 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
     const canvasW = Math.max(DAYS.length * COL_WIDTH + TREE_PAD_X * 2, 1180);
     const canvasH = Math.max(lines.length * ROW_HEIGHT + TREE_PAD_Y * 2, 340);
     return { posMap, canvasW, canvasH, lines };
-  }, [branchNodes]);
+  }, [branchNodes, doctrine]);
 
+  const selectedCurLv = getNationTechLevel(nation, selectedNode.id);
+  const selectedMaxLv = getTechMaxLevel(selectedNode.id);
+  const selectedNextLv = Math.min(selectedMaxLv, selectedCurLv + 1);
+  const selectedEffDay = getEffectiveTechUnlockDay(selectedNode.id, selectedNextLv, doctrine);
+  const selectedEffCost = getTechLevelCost(selectedNode.id, selectedNextLv);
+  const selectedEffSec = getTechLevelSec(selectedNode.id, selectedNextLv);
   const selectedCheck = canStartResearchNode(selectedNode.id, nation, gameState.day);
-  const selectedUnlocked = nation.tech.unlocked.includes(selectedNode.id);
+  const selectedMaxed = selectedCurLv >= selectedMaxLv;
   const selectedSlot = nation.tech.activeSlots.find((s) => s.techId === selectedNode.id);
 
   const getLockReason = (node: TechNode): string => {
-    if (nation.tech.unlocked.includes(node.id)) return 'Research completed';
+    const curLv = getNationTechLevel(nation, node.id);
+    const maxLv = getTechMaxLevel(node.id);
+    if (curLv >= maxLv) return `Max Lv.${maxLv} researched`;
     if (nation.tech.activeSlots.some((s) => s.techId === node.id)) return 'Currently researching';
-    if (gameState.day < node.unlockDay) {
-      return `Locked until Day ${node.unlockDay} (Current Day ${gameState.day})`;
+    const nextLv = curLv + 1;
+    const effDay = getEffectiveTechUnlockDay(node.id, nextLv, doctrine);
+    if (gameState.day < effDay) {
+      return `Lv.${nextLv} locked until Day ${effDay} (Current Day ${gameState.day})`;
     }
-    const missingReq = node.requires.find((req) => !nation.tech.unlocked.includes(req));
-    if (missingReq) {
-      return `Requires ${TECH_MAP[missingReq]?.name ?? missingReq}`;
+    if (curLv === 0) {
+      const missingReq = node.requires.find((req) => getNationTechLevel(nation, req) <= 0);
+      if (missingReq) {
+        return `Requires ${TECH_MAP[missingReq]?.name ?? missingReq}`;
+      }
     }
     const check = canStartResearchNode(node.id, nation, gameState.day);
-    return check.reason ?? 'Available to start';
+    return check.reason ?? `Available for Lv.${nextLv}`;
   };
 
   return (
@@ -111,11 +134,16 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               <FlaskConical className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold tracking-tight text-slate-900">
-                Research Doctrine · Day {gameState.day}
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold tracking-tight text-slate-900">
+                  Research Tree · Day {gameState.day}
+                </h2>
+                <span className="rounded-md bg-blue-100 px-2 py-0.5 text-[10.5px] font-bold text-blue-800">
+                  {doctrineDef.label}
+                </span>
+              </div>
               <p className="text-xs text-slate-500">
-                {nation.tech.unlocked.length}/{TECH_NODES.length} technologies unlocked · 2 concurrent research slots
+                {nation.tech.unlocked.length}/{TECH_NODES.length} programs · Lv.1–7 tiers · 2 concurrent research slots
               </p>
             </div>
           </div>
@@ -133,13 +161,15 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               return (
                 <div
                   key={idx}
-                  className="flex min-w-[200px] items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-2xs"
+                  className="flex min-w-[205px] items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-2xs"
                 >
                   <Clock className={`h-4 w-4 shrink-0 ${slot ? 'text-blue-600' : 'text-slate-300'}`} />
                   {slot && sNode ? (
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-800">
-                        <span className="truncate">{sNode.name}</span>
+                        <span className="truncate">
+                          {sNode.name} Lv.{slot.targetLevel ?? 1}
+                        </span>
                         <span className="font-mono-nums text-blue-600">
                           {formatDuration(slot.remainingSec)}
                         </span>
@@ -318,7 +348,14 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
               {branchNodes.map((node) => {
                 const pos = layout.posMap[node.id];
                 if (!pos) return null;
-                const unlocked = nation.tech.unlocked.includes(node.id);
+                const curLv = getNationTechLevel(nation, node.id);
+                const maxLv = getTechMaxLevel(node.id);
+                const unlocked = curLv > 0;
+                const maxed = curLv >= maxLv;
+                const nextLv = Math.min(maxLv, curLv + 1);
+                const effDay = getEffectiveTechUnlockDay(node.id, nextLv, doctrine);
+                const effSec = getTechLevelSec(node.id, nextLv);
+                const isEarly = earlyTechSet.has(node.id);
                 const slot = nation.tech.activeSlots.find((s) => s.techId === node.id);
                 const ready = canStartResearchNode(node.id, nation, gameState.day).ok;
                 const isSelected = selectedNode.id === node.id;
@@ -337,44 +374,60 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                       height: NODE_H,
                     }}
                     className={`group absolute flex flex-col justify-between rounded-xl border px-2.5 py-2 text-left shadow-xs transition cursor-pointer ${
-                      unlocked
-                        ? 'border-emerald-500 bg-emerald-50/90 text-emerald-950'
-                        : slot
-                          ? 'border-blue-600 bg-blue-50 text-blue-950'
-                          : ready
-                            ? 'border-slate-300 bg-white text-slate-900 hover:border-blue-500'
-                            : 'border-slate-200 bg-slate-100/95 text-slate-500 hover:border-slate-300'
+                      maxed
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                        : unlocked
+                          ? 'border-emerald-400 bg-emerald-50/70 text-emerald-950'
+                          : slot
+                            ? 'border-blue-600 bg-blue-50 text-blue-950'
+                            : ready
+                              ? 'border-slate-300 bg-white text-slate-900 hover:border-blue-500'
+                              : 'border-slate-200 bg-slate-100/95 text-slate-500 hover:border-slate-300'
                     } ${isSelected ? 'ring-2 ring-blue-600 ring-offset-1' : ''}`}
                   >
                     <div className="flex items-start justify-between gap-1">
-                      <span className="line-clamp-2 text-[11px] font-bold leading-tight">
+                      <span className="line-clamp-2 text-[10.5px] font-bold leading-tight">
                         {node.name}
                       </span>
-                      {unlocked ? (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      ) : slot ? (
-                        <Clock className="h-3.5 w-3.5 shrink-0 text-blue-600" />
-                      ) : !ready ? (
-                        <Lock className="h-3 w-3 shrink-0 text-slate-400" />
-                      ) : null}
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {unlocked ? (
+                          <Check className="h-3 w-3 text-emerald-600" />
+                        ) : slot ? (
+                          <Clock className="h-3 w-3 text-blue-600" />
+                        ) : !ready ? (
+                          <Lock className="h-2.5 w-2.5 text-slate-400" />
+                        ) : null}
+                      </div>
                     </div>
 
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-mono-nums font-bold ${
-                          unlocked
-                            ? 'bg-emerald-600 text-white'
-                            : gameState.day >= node.unlockDay
-                              ? 'bg-slate-200 text-slate-700'
-                              : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        D{node.unlockDay}
-                      </span>
-                      <span className="font-mono-nums text-[10px] text-slate-500">
+                    <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                      <div className="flex items-center gap-1">
+                        <span
+                          className={`rounded px-1 py-0.5 font-mono-nums font-bold ${
+                            maxed
+                              ? 'bg-emerald-600 text-white'
+                              : gameState.day >= effDay
+                                ? 'bg-slate-200 text-slate-700'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          D{effDay}
+                        </span>
+                        <span className="rounded bg-slate-900/5 px-1 py-0.5 font-mono-nums font-bold text-slate-700">
+                          Lv.{curLv}/{maxLv}
+                        </span>
+                        {isEarly && (
+                          <span className="rounded bg-blue-100 px-1 py-0.5 font-bold text-blue-700">
+                            Early
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono-nums text-[9.5px] text-slate-500">
                         {slot
                           ? formatDuration(slot.remainingSec)
-                          : formatDuration(node.researchSec)}
+                          : maxed
+                            ? 'MAX'
+                            : formatDuration(effSec)}
                       </span>
                     </div>
                   </button>
@@ -387,12 +440,12 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
           <aside className="flex w-80 shrink-0 flex-col justify-between border-l border-slate-200 bg-white p-5">
             <div className="space-y-4 overflow-y-auto pr-1">
               <div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
                     {selectedNode.lineName}
                   </span>
                   <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono-nums text-[11px] font-bold text-slate-700">
-                    Day {selectedNode.unlockDay} Gate
+                    Lv.{selectedCurLv}/{selectedMaxLv} · Day {selectedEffDay}
                   </span>
                 </div>
                 <h3 className="mt-1 text-base font-bold text-slate-900">{selectedNode.name}</h3>
@@ -410,15 +463,49 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                 </div>
               </div>
 
+              {/* Level Unlock Schedule (Lv.1..maxLevel with Doctrine offsets) */}
+              {selectedMaxLv > 1 && (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <span>Level Schedule ({doctrineDef.shortLabel})</span>
+                    {selectedNode.isOfficerTrack && (
+                      <span className="text-blue-600">Officer Track</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {Array.from({ length: selectedMaxLv }, (_, idx) => {
+                      const lv = idx + 1;
+                      const dDay = getEffectiveTechUnlockDay(selectedNode.id, lv, doctrine);
+                      const done = selectedCurLv >= lv;
+                      const isNext = !done && lv === selectedNextLv;
+                      return (
+                        <span
+                          key={lv}
+                          className={`rounded-md px-1.5 py-0.5 font-mono-nums text-[10px] font-bold ${
+                            done
+                              ? 'bg-emerald-600 text-white'
+                              : isNext
+                                ? 'border border-blue-500 bg-blue-50 text-blue-700'
+                                : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          L{lv}:D{dDay}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {selectedNode.requires.length > 0 && (
                 <div>
                   <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Prerequisites
+                    Prerequisites (Lv.1+)
                   </div>
                   <div className="space-y-1">
                     {selectedNode.requires.map((reqId) => {
                       const req = TECH_MAP[reqId];
-                      const done = nation.tech.unlocked.includes(reqId);
+                      const done = getNationTechLevel(nation, reqId) > 0;
                       return (
                         <div
                           key={reqId}
@@ -439,14 +526,14 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  <span>Research Cost</span>
+                  <span>Lv.{selectedNextLv} Cost</span>
                   <span className="font-mono-nums text-slate-700">
-                    Time: {formatDuration(selectedNode.researchSec)}
+                    Time: {formatDuration(selectedEffSec)}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {RESOURCE_KEYS.filter((k) => (selectedNode.cost[k] ?? 0) > 0).map((key) => {
-                    const need = selectedNode.cost[key] ?? 0;
+                  {RESOURCE_KEYS.filter((k) => (selectedEffCost[k] ?? 0) > 0).map((key) => {
+                    const need = selectedEffCost[key] ?? 0;
                     const have = nation.resources[key] ?? 0;
                     const ok = have >= need;
                     return (
@@ -468,13 +555,13 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
             </div>
 
             <div className="pt-4 border-t border-slate-200">
-              {selectedUnlocked ? (
+              {selectedMaxed ? (
                 <div className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-center text-xs font-bold text-white">
-                  Research Complete
+                  Max Level Complete (Lv.{selectedMaxLv})
                 </div>
               ) : selectedSlot ? (
                 <div className="w-full rounded-xl bg-blue-50 border border-blue-200 px-4 py-2.5 text-center text-xs font-bold text-blue-700">
-                  In Progress · {formatDuration(selectedSlot.remainingSec)} remaining
+                  Researching Lv.{selectedSlot.targetLevel ?? 1} · {formatDuration(selectedSlot.remainingSec)} left
                 </div>
               ) : (
                 <button
@@ -488,7 +575,7 @@ export const ResearchModal: React.FC<ResearchModalProps> = ({
                   }`}
                 >
                   {selectedCheck.ok
-                    ? `Start Research (${formatDuration(selectedNode.researchSec)})`
+                    ? `${selectedCurLv === 0 ? 'Start' : 'Upgrade'} Lv.${selectedNextLv} (${formatDuration(selectedEffSec)})`
                     : selectedCheck.reason}
                 </button>
               )}

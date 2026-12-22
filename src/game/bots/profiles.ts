@@ -139,10 +139,13 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
       if (sawEnemyAir && spec.buildOrder.includes('antiair')) {
         candidates.push('antiair');
       }
+      if ((targetProv.moralePct ?? 100) < 86 || perception.memory.recentLosses >= 2) {
+        candidates.push('hospital');
+      }
       if (spec.frontlineBuild && (isFrontline(targetProv.id) || targetProv.underAttack)) {
         candidates.push(spec.frontlineBuild);
       }
-      candidates.push(...spec.buildOrder);
+      candidates.push(...spec.buildOrder, 'local_industry', 'hospital');
 
       for (const bt of candidates) {
         if (canStartBuildPerceived(perception, targetProv.id, bt)) {
@@ -468,15 +471,15 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'Apex Eliminator: combat-tech parity, SAM/AA counter-air, strategic nuclear capital siege, thunderhead/long-bow officers, and opportunistic diplomacy.',
-    researchOrder: ['arm_mbt', 'ftr_air_sup', 'inf_national_guard', 'sup_mobile_aa', 'arm_veteran', 'ftr_veteran', 'msl_guided', 'msl_chemical', 'msl_nuclear', 'nav_corvette', 'sub_attack', 'loadout_medical'],
+    researchOrder: ['arm_mbt', 'arm_recon', 'ftr_air_sup', 'inf_national_guard', 'sup_mobile_aa', 'arm_veteran', 'ftr_veteran', 'msl_guided', 'msl_chemical', 'msl_nuclear', 'nav_corvette', 'sub_attack', 'loadout_medical'],
     contactGatedDefense: true,
     counterTech: true,
-    buildOrder: ['industry', 'army_base', 'silo', 'airbase', 'antiair', 'fort', 'recruiting', 'navalbase'],
+    buildOrder: ['industry', 'local_industry', 'army_base', 'hospital', 'silo', 'airbase', 'antiair', 'fort', 'recruiting', 'navalbase'],
     frontlineBuild: 'fort',
     industryRampTarget: 2,
     buildChance: 0.88,
     frontlinePressureThreshold: 1.4,
-    recruitOrder: ['tank', 'artillery', 'mechanized', 'fighter', 'sam', 'bomber', 'infantry', 'submarine', 'cruiser'],
+    recruitOrder: ['tank', 'tank_destroyer', 'artillery', 'mechanized', 'fighter', 'strike_fighter', 'mobile_aa', 'sam', 'bomber', 'infantry', 'submarine', 'destroyer', 'frigate', 'cruiser'],
     oddsThreshold: 0.92,
     retreatHpThreshold: 0.28,
     armyLatchMin: null,
@@ -565,13 +568,13 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'ROI-gated economy expansion, frontline forts & AA defense, conflict-free spreading, peace-minded diplomacy, and deadlock breaker pushes.',
-    researchOrder: ['inf_national_guard', 'arm_mbt', 'sup_mobile_aa', 'ftr_air_sup', 'sup_mobile_sam', 'arm_veteran', 'nav_patrol'],
-    buildOrder: ['industry', 'recruiting', 'fort', 'antiair', 'army_base', 'airbase', 'navalbase'],
+    researchOrder: ['inf_national_guard', 'arm_td', 'arm_mbt', 'sup_mobile_aa', 'ftr_air_sup', 'sup_mobile_sam', 'arm_veteran', 'nav_patrol'],
+    buildOrder: ['industry', 'local_industry', 'hospital', 'recruiting', 'fort', 'antiair', 'army_base', 'airbase', 'navalbase'],
     frontlineBuild: 'fort',
     industryRampTarget: 2,
     buildChance: 0.62,
     frontlinePressureThreshold: 1.5,
-    recruitOrder: ['infantry', 'mechanized', 'tank', 'artillery', 'sam', 'fighter', 'bomber', 'cruiser'],
+    recruitOrder: ['infantry', 'tank_destroyer', 'towed_artillery', 'mechanized', 'tank', 'mobile_aa', 'sam', 'fighter', 'bomber', 'cruiser'],
     oddsThreshold: 1.0,
     retreatHpThreshold: 0.3,
     armyLatchMin: null,
@@ -836,12 +839,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / KULDEEP',
     summary:
       'Map-aware cost/fort routing, balanced air/naval projection, industry ramp, AA defense, and coordinated frontier relay pushes.',
-    researchOrder: ['inf_national_guard', 'arm_mbt', 'ftr_air_sup', 'nav_patrol', 'nav_corvette', 'arm_veteran', 'ftr_veteran', 'msl_guided'],
-    buildOrder: ['industry', 'army_base', 'airbase', 'navalbase', 'antiair', 'silo', 'fort'],
+    researchOrder: ['inf_national_guard', 'arm_mbt', 'ftr_air_sup', 'ftr_strike', 'nav_patrol', 'nav_corvette', 'nav_frigate', 'arm_veteran', 'ftr_veteran', 'msl_guided'],
+    buildOrder: ['industry', 'local_industry', 'army_base', 'airbase', 'navalbase', 'hospital', 'antiair', 'silo', 'fort'],
     industryRampTarget: 2,
     buildChance: 0.75,
     frontlinePressureThreshold: 1.8,
-    recruitOrder: ['infantry', 'tank', 'artillery', 'fighter', 'bomber', 'submarine', 'corvette', 'cruiser'],
+    recruitOrder: ['infantry', 'naval_infantry', 'tank', 'strike_fighter', 'artillery', 'fighter', 'bomber', 'submarine', 'frigate', 'destroyer', 'corvette', 'cruiser'],
     oddsThreshold: 0.98,
     retreatHpThreshold: 0.28,
     armyLatchMin: 5,

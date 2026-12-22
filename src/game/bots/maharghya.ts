@@ -114,20 +114,24 @@ export const maharghyaStrategy: BotStrategy = {
     if (isFrontline(targetProv.id) || pressure >= 2.0) {
       candidates.push(
         'fort',
+        'hospital',
         ...(sawEnemyAir ? (['antiair'] as BuildingType[]) : []),
         'army_base',
         'industry',
+        'local_industry',
         'recruiting',
         'silo',
         'airbase',
         'navalbase'
       );
     } else if (perception.doctrine === 'naval' && targetProv.isCoastal) {
-      candidates.push('navalbase', 'industry', 'army_base', 'airbase', 'antiair', 'recruiting', 'fort');
+      candidates.push('navalbase', 'industry', 'local_industry', 'hospital', 'army_base', 'airbase', 'antiair', 'recruiting', 'fort');
     } else {
       candidates.push(
         'industry',
+        'local_industry',
         ...(sawEnemyAir ? (['antiair'] as BuildingType[]) : []),
+        'hospital',
         'army_base',
         'recruiting',
         'airbase',
@@ -161,14 +165,37 @@ export const maharghyaStrategy: BotStrategy = {
     const ownInf = perception.ownUnits.filter((u) => u.type === 'infantry' || u.type === 'mechanized').length;
     const priority: UnitType[] = [];
     if (ownInf < Math.max(2, Math.floor(ownProvs.length / 2))) {
-      priority.push('mechanized', 'infantry');
+      priority.push('mechanized', 'naval_infantry', 'infantry');
     }
-    if ((observedCounts.cruiser ?? 0) > 0 || (observedCounts.carrier ?? 0) > 0) priority.push('submarine', 'corvette');
-    if ((observedCounts.bomber ?? 0) > 0 || (observedCounts.fighter ?? 0) > 0) priority.push('sam', 'fighter');
+    if ((observedCounts.cruiser ?? 0) > 0 || (observedCounts.carrier ?? 0) > 0) {
+      priority.push('submarine', 'destroyer', 'frigate', 'corvette');
+    }
+    if ((observedCounts.bomber ?? 0) > 0 || (observedCounts.fighter ?? 0) > 0) {
+      priority.push('mobile_aa', 'sam', 'fighter');
+    }
     if ((observedCounts.infantry ?? 0) >= 2 || (observedCounts.tank ?? 0) >= 1) {
-      priority.push('artillery', 'tank', 'attack_heli');
+      priority.push('tank_destroyer', 'artillery', 'towed_artillery', 'tank', 'attack_heli');
     }
-    priority.push('tank', 'mechanized', 'artillery', 'fighter', 'gunship', 'sam', 'infantry', 'bomber', 'submarine', 'corvette', 'cruiser');
+    priority.push(
+      'tank',
+      'tank_destroyer',
+      'mechanized',
+      'strike_fighter',
+      'artillery',
+      'towed_artillery',
+      'fighter',
+      'mobile_aa',
+      'gunship',
+      'sam',
+      'naval_infantry',
+      'infantry',
+      'bomber',
+      'frigate',
+      'destroyer',
+      'submarine',
+      'corvette',
+      'cruiser'
+    );
 
     const sortedProvs = [...ownProvs].sort((a, b) => b.vpValue - a.vpValue);
     const chosenProv =

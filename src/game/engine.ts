@@ -1,5 +1,6 @@
 import { DEFAULT_BOT_ASSIGNMENTS, computeAiActions } from './ai';
 import {
+  AA_RELOAD_SEC,
   ALL_FACTION_IDS,
   BUILDING_DEFS,
   DEFAULT_PLAYER_FACTION,
@@ -14,15 +15,21 @@ import {
   PROVINCE_DEFS,
   PROVINCE_MAP,
   SECONDS_PER_GAME_HOUR,
+  SPY_MISSION_DEFS,
   TECH_MAP,
   UNIT_DEFS,
   VP_TARGET,
   createInitialMarket,
+  getEffectiveTechUnlockDay,
   getFactionDef,
+  getNationTechLevel,
+  getTechLevelCost,
+  getTechLevelSec,
   stepSeededRng,
 } from './mapData';
 import { awardOfficerXp, getOfficerDef } from './officers';
 import {
+  areCoalitionAllies,
   canAfford,
   canCaptureProvince,
   canRecruitUnit,
@@ -36,10 +43,12 @@ import {
   findRoute,
   getAntiAirInterceptChance,
   getBuildingCost,
+  getDoctrineUnitStats,
   getMarketBuyCost,
   getMarketSellValue,
   getProvinceCount,
   getProvinceDistanceHops,
+  getProvinceHealingPerHour,
   getProvinceIncomePerHour,
   getSpectatorStandings,
   getSpectatorWinner,
@@ -57,9 +66,12 @@ import {
   GameSpeed,
   GameState,
   LoadoutId,
+  MilitaryDoctrine,
   MissileKind,
   NationState,
   ProvinceState,
+  SpyMission,
+  SpyMissionType,
   TradeableResourceKey,
   UnitEntity,
   UnitType,
@@ -67,7 +79,8 @@ import {
 } from './types';
 
 export const SAVE_STORAGE_KEY = 'iron_meridian_ww3_save_v1';
-export const SAVE_SCHEMA_VERSION = 3;
+export const SAVE_SCHEMA_VERSION = 4;
+export const MAX_SPIES_PER_NATION = 6;
 
 export interface SimEventHooks {
   onCombat?: (heavy: boolean) => void;
@@ -140,7 +153,8 @@ function spawnUnit(
   const def = UNIT_DEFS[type];
   const nation = state.nations[owner];
   const hpMult = nation ? getTechModifiers(nation).hpMult[type] ?? 1 : 1;
-  const maxHp = Math.round(def.maxHp * hpMult * size);
+  const docStats = getDoctrineUnitStats(nation?.militaryDoctrine, type);
+  const maxHp = Math.round((def.maxHp * hpMult * docStats.hpMult + docStats.hpFlat) * size);
   const jitterLat = (stepSeededRng(state) - 0.5) * 0.35;
   const jitterLng = (stepSeededRng(state) - 0.5) * 0.4;
 
@@ -163,6 +177,7 @@ function spawnUnit(
     fromProvinceId: null,
     toProvinceId: null,
     attackCooldown: 0.4 + stepSeededRng(state) * 0.4,
+    aaCooldownSec: 0,
     hitFlash: 0,
     vetRank: 0,
     kills: 0,
@@ -173,9 +188,97 @@ function spawnUnit(
   return unit;
 }
 
+export function triggerCoalitionMutualDefense(
+  state: GameState,
+  attackerId: FactionId,
+  defenderId: FactionId,
+  hooks?: SimEventHooks
+): FactionId[] {
+  if (
+    attackerId === defenderId ||
+    attackerId === NEUTRAL_FACTION_ID ||
+    defenderId === NEUTRAL_FACTION_ID ||
+    areCoalitionAllies(state, attackerId, defenderId)
+  ) {
+    return [];
+  }
+  const attackerNat = state.nations[attackerId];
+  if (!attackerNat) return [];
+  const joinedWar: FactionId[] = [];
+  for (const allyId of PLAYABLE_FACTIONS) {
+    if (allyId === attackerId || allyId === defenderId) continue;
+    if (!areCoalitionAllies(state, defenderId, allyId)) continue;
+    if (areCoalitionAllies(state, allyId, attackerId)) continue;
+    const allyNat = state.nations[allyId];
+    if (!allyNat) continue;
+    if (allyNat.diplomacy[attackerId] !== 'war') {
+      allyNat.diplomacy[attackerId] = 'war';
+      attackerNat.diplomacy[allyId] = 'war';
+      allyNat.relations[attackerId] = Math.min(allyNat.relations[attackerId] ?? -75, -75);
+      attackerNat.relations[allyId] = Math.min(attackerNat.relations[allyId] ?? -75, -75);
+      joinedWar.push(allyId);
+      pushEvent(
+        state,
+        `COALITION MUTUAL DEFENSE: ${getFactionDef(allyId).name} declared WAR on ${getFactionDef(attackerId).name} to defend ${getFactionDef(defenderId).name}!`,
+        'alert'
+      );
+      hooks?.onAlert?.();
+    }
+  }
+  return joinedWar;
+}
+
+function triggerAntiAirReload(
+  state: GameState,
+  targetProvinceId: string,
+  defenderOwner: FactionId
+) {
+  const pState = state.provinces[targetProvinceId];
+  const pDef = PROVINCE_MAP[targetProvinceId];
+  if (!pState || !pDef) return;
+  if ((pState.buildings.antiair ?? 0) > 0 && (pState.aaCooldownSec ?? 0) <= 0) {
+    pState.aaCooldownSec = AA_RELOAD_SEC;
+  }
+  const nearbyIds = new Set<string>([targetProvinceId, ...pDef.neighbors]);
+  for (const u of state.units) {
+    if (u.hp <= 0) continue;
+    if (u.owner !== defenderOwner && !areCoalitionAllies(state, u.owner, defenderOwner)) continue;
+    if ((UNIT_DEFS[u.type].antiAirPower ?? 0) <= 0) continue;
+    if (nearbyIds.has(u.provinceId) && (u.aaCooldownSec ?? 0) <= 0) {
+      u.aaCooldownSec = AA_RELOAD_SEC;
+    }
+  }
+}
+
+export function poolHomogeneousProvinceHp(state: GameState) {
+  const groups = new Map<string, UnitEntity[]>();
+  for (const u of state.units) {
+    if (u.hp <= 0 || u.toProvinceId) continue;
+    const key = `${u.owner}|${u.type}|${u.provinceId}`;
+    const arr = groups.get(key) ?? [];
+    arr.push(u);
+    groups.set(key, arr);
+  }
+  groups.forEach((group) => {
+    if (group.length < 2) return;
+    let totalHp = 0;
+    let totalMax = 0;
+    for (const u of group) {
+      totalHp += u.hp;
+      totalMax += u.maxHp;
+    }
+    if (totalMax <= 0) return;
+    const ratio = Math.max(0, Math.min(1, totalHp / totalMax));
+    for (const u of group) {
+      u.hp = Math.min(u.maxHp, Number((u.maxHp * ratio).toFixed(2)));
+    }
+  });
+}
+
 export interface CreateGameOptions {
   gameMode?: GameMode;
   botAssignments?: Partial<Record<FactionId, BotStrategyId>>;
+  doctrineAssignments?: Partial<Record<FactionId, MilitaryDoctrine>>;
   seed?: number;
 }
 
@@ -187,6 +290,7 @@ export function createInitialGameState(
 ): GameState {
   const gameMode: GameMode = options?.gameMode ?? 'campaign';
   const botAssignments = options?.botAssignments;
+  const doctrineAssignments = options?.doctrineAssignments;
   const rngSeed = typeof options?.seed === 'number' && Number.isFinite(options.seed)
     ? (options.seed >>> 0) || 20260401
     : 20260401;
@@ -215,7 +319,8 @@ export function createInitialGameState(
       }
     }
 
-    const tier = getFactionDef(f).initialForceTier ?? 'regional';
+    const fDef = getFactionDef(f);
+    const tier = fDef.initialForceTier ?? 'regional';
     const isPlayer = f === safePlayerFaction;
     const baseMoney = tier === 'major' ? 1550 : tier === 'regional' ? 1250 : 1080;
     nations[f] = {
@@ -231,12 +336,15 @@ export function createInitialGameState(
       },
       tech: {
         unlocked: [],
+        levels: {},
         activeSlots: [],
       },
       relations,
       diplomacy,
       aiTimer: 0,
       botId: botAssignments?.[f] ?? DEFAULT_BOT_ASSIGNMENTS[f] ?? 'standard',
+      militaryDoctrine: doctrineAssignments?.[f] ?? fDef.militaryDoctrine ?? 'european',
+      aiStage: 'open',
       missilesLaunched: 0,
       nukesLaunched: 0,
       unitsDestroyed: 0,
@@ -279,10 +387,12 @@ export function createInitialGameState(
       maxHp: 100,
       buildings: {
         industry: def.isCapital ? 1 : 0,
+        local_industry: 0,
         recruiting: def.isCapital ? 1 : 0,
         army_base: def.isCapital ? 1 : 0,
         airbase: def.isCapital ? 1 : 0,
         navalbase: def.isCapital && def.isCoastal ? 1 : 0,
+        hospital: 0,
         fort: def.isCapital ? 1 : 0,
         antiair: 0,
         silo: 0,
@@ -290,6 +400,7 @@ export function createInitialGameState(
       captureProgress: 0,
       capturingBy: null,
       underAttackTimer: 0,
+      aaCooldownSec: 0,
       rallyProvinceId: null,
       productionQueue: [],
     };
@@ -313,6 +424,7 @@ export function createInitialGameState(
     provinces,
     units: [],
     officers: [],
+    spies: [],
     effects: [],
     events: [],
     selectedProvinceId:
@@ -601,6 +713,9 @@ export function issueAttackOrder(
   if (!unit) return { ok: false, message: 'Army not under your command' };
   const targetState = state.provinces[targetProvinceId];
   if (!targetState) return { ok: false, message: 'Invalid attack target' };
+  if (areCoalitionAllies(state, factionId, targetState.owner)) {
+    return { ok: false, message: 'Cannot attack a Coalition ally' };
+  }
   if (
     targetState.owner !== NEUTRAL_FACTION_ID &&
     targetState.owner !== factionId &&
@@ -608,6 +723,8 @@ export function issueAttackOrder(
   ) {
     const res = setDiplomacy(state, factionId, targetState.owner, 'war');
     if (!res.ok) return res;
+  } else if (targetState.owner !== NEUTRAL_FACTION_ID && targetState.owner !== factionId) {
+    triggerCoalitionMutualDefense(state, factionId, targetState.owner);
   }
   return issueMoveOrder(state, unitId, targetProvinceId, factionId);
 }
@@ -747,29 +864,107 @@ export function startResearch(
   if (!check.ok) {
     return { ok: false, message: check.reason ?? 'Research unavailable' };
   }
-  nation.resources = deductCost(nation.resources, node.cost);
+  const targetLevel = check.nextLevel ?? getNationTechLevel(nation, techId) + 1;
+  const cost = getTechLevelCost(techId, targetLevel);
+  const researchSec = getTechLevelSec(techId, targetLevel);
+  const effectiveDay = getEffectiveTechUnlockDay(techId, targetLevel, nation.militaryDoctrine ?? 'european');
+  nation.resources = deductCost(nation.resources, cost);
   nation.tech.activeSlots.push({
     techId,
-    remainingSec: node.researchSec,
-    totalSec: node.researchSec,
+    targetLevel,
+    remainingSec: researchSec,
+    totalSec: researchSec,
   });
   if (factionId === state.playerFaction) {
-    pushEvent(state, `Research initiated: ${node.name} (Day ${node.unlockDay}).`, 'tech');
+    pushEvent(state, `Research initiated: ${node.name} Lv.${targetLevel} (Day ${effectiveDay}).`, 'tech');
   }
-  return { ok: true, message: `Researching ${node.name}` };
+  return { ok: true, message: `Researching ${node.name} Lv.${targetLevel}` };
+}
+
+export function deploySpyMission(
+  state: GameState,
+  owner: FactionId,
+  provinceId: string,
+  type: SpyMissionType
+): { ok: boolean; message: string; spyId?: string } {
+  const nation = state.nations[owner];
+  const pState = state.provinces[provinceId];
+  const pDef = PROVINCE_MAP[provinceId];
+  const def = SPY_MISSION_DEFS[type];
+  if (!nation || !pState || !pDef || pDef.isSea || !def) {
+    return { ok: false, message: 'Select a valid land province for espionage deployment' };
+  }
+  if (!state.spies) state.spies = [];
+  const activeCount = state.spies.filter((s) => s.owner === owner && s.active).length;
+  if (activeCount >= MAX_SPIES_PER_NATION) {
+    return { ok: false, message: `Maximum ${MAX_SPIES_PER_NATION} active agents deployed` };
+  }
+  if (type === 'counter_ops') {
+    if (pState.owner !== owner) {
+      return { ok: false, message: 'Counter-Ops agents must operate inside your own province' };
+    }
+  } else {
+    if (pState.owner === owner) {
+      return { ok: false, message: 'Deploy offensive spies inside foreign provinces' };
+    }
+    if (areCoalitionAllies(state, owner, pState.owner)) {
+      return { ok: false, message: 'Cannot run offensive espionage against a Coalition ally' };
+    }
+  }
+  if (state.spies.some((s) => s.owner === owner && s.provinceId === provinceId && s.type === type && s.active)) {
+    return { ok: false, message: `${def.shortLabel} cell already active in ${pDef.name}` };
+  }
+  if (nation.resources.money < def.costMoney) {
+    return { ok: false, message: `Requires ${def.costMoney} Money` };
+  }
+  nation.resources.money -= def.costMoney;
+  const spy: SpyMission = {
+    id: nextId(state, 'spy'),
+    owner,
+    targetFactionId: pState.owner,
+    provinceId,
+    type,
+    active: true,
+    startedDay: state.day,
+    upkeepMoneyPerHour: def.upkeepPerHour,
+  };
+  state.spies.push(spy);
+  if (owner === state.playerFaction) {
+    pushEvent(state, `${def.label} operative deployed to ${pDef.name}.`, 'info', provinceId);
+  }
+  return { ok: true, message: `${def.shortLabel} deployed in ${pDef.name}`, spyId: spy.id };
+}
+
+export function recallSpyMission(
+  state: GameState,
+  owner: FactionId,
+  spyId: string
+): { ok: boolean; message: string } {
+  if (!state.spies) return { ok: false, message: 'Operative not found' };
+  const idx = state.spies.findIndex((s) => s.id === spyId && s.owner === owner);
+  if (idx === -1) return { ok: false, message: 'Operative not under your command' };
+  const [removed] = state.spies.splice(idx, 1);
+  return {
+    ok: true,
+    message: `Recalled ${SPY_MISSION_DEFS[removed.type].shortLabel} agent from ${PROVINCE_MAP[removed.provinceId]?.name ?? removed.provinceId}`,
+  };
 }
 
 export function setDiplomacy(
   state: GameState,
   actor: FactionId,
   target: FactionId,
-  status: DiplomaticStatus
+  status: DiplomaticStatus,
+  hooks?: SimEventHooks
 ): { ok: boolean; message: string } {
   if (actor === target || target === 'neutral') return { ok: false, message: 'Invalid nation' };
   const aNat = state.nations[actor];
   const tNat = state.nations[target];
   if (!aNat || !tNat) return { ok: false, message: 'Nation unavailable' };
 
+  if (status === 'war' && areCoalitionAllies(state, actor, target)) {
+    return { ok: false, message: 'Coalition partners cannot declare war on each other' };
+  }
   if (status === 'coalition' && tNat.relations[actor] < 20) {
     return { ok: false, message: 'Improve relations above +20 first' };
   }
@@ -790,6 +985,7 @@ export function setDiplomacy(
     aNat.relations[target] = -90;
     tNat.relations[actor] = -90;
     pushEvent(state, `${getFactionDef(actor).name} declared WAR on ${getFactionDef(target).name}!`, 'diplomacy');
+    triggerCoalitionMutualDefense(state, actor, target, hooks);
   } else if (status === 'peace') {
     aNat.relations[target] = Math.max(aNat.relations[target], 0);
     tNat.relations[actor] = Math.max(tNat.relations[actor], 0);
@@ -859,6 +1055,9 @@ export function launchMissile(
   if (fromProvId === targetProvId || targetDef.isSea) {
     return { ok: false, message: 'Select a valid land target province' };
   }
+  if (areCoalitionAllies(state, factionId, targetState.owner)) {
+    return { ok: false, message: 'Cannot launch missiles against a Coalition ally' };
+  }
   if (!hasSsbnHere && (fromState.buildings.silo ?? 0) < mDef.minSiloLevel) {
     return { ok: false, message: `Requires Missile Silo Lv.${mDef.minSiloLevel}` };
   }
@@ -906,6 +1105,7 @@ export function launchMissile(
       nation.diplomacy[targetOwner] = 'war';
       state.nations[targetOwner].diplomacy[factionId] = 'war';
     }
+    triggerCoalitionMutualDefense(state, factionId, targetOwner);
   }
   if (mDef.globalRelationPenalty < 0) {
     for (const fid of PLAYABLE_FACTIONS) {
@@ -932,8 +1132,11 @@ export function launchMissile(
 
   const interceptChance =
     targetOwner !== factionId && targetOwner !== NEUTRAL_FACTION_ID
-      ? getAntiAirInterceptChance(state, targetProvId, targetOwner)
+      ? getAntiAirInterceptChance(state, targetProvId, targetOwner, true)
       : 0;
+  if (interceptChance > 0) {
+    triggerAntiAirReload(state, targetProvId, targetOwner);
+  }
   if (interceptChance > 0 && rng() < interceptChance) {
     pushEffect(state, {
       kind: 'intercept',
@@ -981,7 +1184,18 @@ export function launchMissile(
   state.units = state.units.filter((u) => u.hp > 0);
 
   let remainingLevels = mDef.buildingDamage;
-  const bKeys: BuildingType[] = ['silo', 'airbase', 'industry', 'army_base', 'fort', 'antiair', 'recruiting', 'navalbase'];
+  const bKeys: BuildingType[] = [
+    'silo',
+    'airbase',
+    'industry',
+    'local_industry',
+    'hospital',
+    'army_base',
+    'fort',
+    'antiair',
+    'recruiting',
+    'navalbase',
+  ];
   for (const bk of bKeys) {
     if (remainingLevels <= 0) break;
     const cur = targetState.buildings[bk] ?? 0;
@@ -1123,7 +1337,8 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         if (pState.underAttackTimer <= 0 && pState.hp < pState.maxHp) {
           const garrisonBoost = garrisonCount > 0 ? 1.2 : 0;
           const fortBoost = (pState.buildings.fort ?? 0) * 0.4;
-          pState.hp = Math.min(pState.maxHp, pState.hp + 1.5 + garrisonBoost + fortBoost);
+          const hospBoost = (pState.buildings.hospital ?? 0) * 0.4;
+          pState.hp = Math.min(pState.maxHp, pState.hp + 1.5 + garrisonBoost + fortBoost + hospBoost);
         }
 
         // Low-morale (<34%) insurgency check on ungarrisoned captured provinces
@@ -1156,18 +1371,121 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         }
       }
 
-      // 1c. Army repair, loadout regeneration, and Forced March boost attrition
+      // 1c. Army HP/day + Hospital + Coalition healing, HP pooling & Forced March boost attrition
       for (const unit of state.units) {
         const pState = state.provinces[unit.provinceId];
         const loadoutDef = LOADOUT_DEFS[unit.loadout ?? 'standard'];
-        const friendlyHere = Boolean(pState && pState.owner === unit.owner && pState.underAttackTimer <= 0);
-        const fortBonus = friendlyHere && pState.buildings.fort > 0 ? 1.5 : 0;
-        const regen = (friendlyHere ? 2.5 + fortBonus : 0) + loadoutDef.regenPerHour;
+        const provHeal = getProvinceHealingPerHour(
+          state,
+          pState,
+          unit.owner,
+          UNIT_DEFS[unit.type].domain
+        );
+        const regen = provHeal + loadoutDef.regenPerHour;
         if (regen > 0 && unit.hp < unit.maxHp) {
           unit.hp = Math.min(unit.maxHp, unit.hp + regen);
         }
         if (unit.boostActive && unit.toProvinceId) {
           unit.hp = Math.max(8, unit.hp - 1.5);
+        }
+      }
+      poolHomogeneousProvinceHp(state);
+
+      // 1c-bis. Hourly Espionage execution & upkeep (strictly fog-integrated)
+      if (state.spies && state.spies.length > 0) {
+        const capturedIds = new Set<string>();
+        for (const spy of state.spies) {
+          if (!spy.active) continue;
+          const ownerNat = state.nations[spy.owner];
+          const pState = state.provinces[spy.provinceId];
+          const pDef = PROVINCE_MAP[spy.provinceId];
+          if (!ownerNat || !pState || !pDef || pDef.isSea) {
+            spy.active = false;
+            continue;
+          }
+          if (ownerNat.resources.money < spy.upkeepMoneyPerHour) {
+            spy.active = false;
+            spy.lastReport = 'Suspended (insufficient Money upkeep)';
+            continue;
+          }
+          ownerNat.resources.money -= spy.upkeepMoneyPerHour;
+
+          if (spy.type === 'counter_ops') {
+            if (pState.owner !== spy.owner) {
+              spy.active = false;
+              continue;
+            }
+            const hostiles = state.spies.filter(
+              (other) =>
+                other.active &&
+                other.id !== spy.id &&
+                !capturedIds.has(other.id) &&
+                other.owner !== spy.owner &&
+                other.type !== 'counter_ops' &&
+                other.provinceId === spy.provinceId
+            );
+            for (const targetSpy of hostiles) {
+              if (stepSeededRng(state) < 0.28) {
+                capturedIds.add(targetSpy.id);
+                spy.lastReport = `Captured ${getFactionDef(targetSpy.owner).shortName} ${targetSpy.type} operative!`;
+                pushEvent(
+                  state,
+                  `COUNTER-OPS: ${getFactionDef(spy.owner).shortName} neutralized a ${getFactionDef(targetSpy.owner).shortName} ${targetSpy.type} spy in ${pDef.name}.`,
+                  'alert',
+                  pDef.id
+                );
+                if (targetSpy.owner === state.playerFaction || spy.owner === state.playerFaction) {
+                  hooks.onAlert?.();
+                }
+              }
+            }
+            continue;
+          }
+
+          if (pState.owner === spy.owner || pState.owner === NEUTRAL_FACTION_ID || areCoalitionAllies(state, spy.owner, pState.owner)) {
+            continue;
+          }
+          const targetNat = state.nations[pState.owner];
+          if (!targetNat) continue;
+
+          if (spy.type === 'intelligence') {
+            spy.lastReport = `Recon active over ${pDef.name} (+neighbors)`;
+          } else if (spy.type === 'corruption') {
+            const drained = Math.min(targetNat.resources.money, 25);
+            targetNat.resources.money -= drained;
+            pState.hp = Math.max(15, pState.hp - 2);
+            spy.lastReport = `Drained $${Math.round(drained)} & dropped morale to ${Math.round(pState.hp)}%`;
+          } else if (spy.type === 'sabotage') {
+            const hasCounter = state.spies.some(
+              (c) => c.active && c.owner === pState.owner && c.type === 'counter_ops' && c.provinceId === spy.provinceId
+            );
+            const chance = hasCounter ? 0.14 : 0.32;
+            if (stepSeededRng(state) < chance) {
+              if (pState.productionQueue.length > 0) {
+                pState.productionQueue[0].remainingSec += 4;
+                spy.lastReport = `Delayed ${pDef.name} mobilization queue`;
+              } else {
+                const dmgKey = (['local_industry', 'industry', 'hospital', 'army_base', 'airbase', 'recruiting'] as BuildingType[]).find(
+                  (bk) => (pState.buildings[bk] ?? 0) > 0
+                );
+                if (dmgKey) {
+                  pState.buildings[dmgKey] -= 1;
+                  spy.lastReport = `Damaged ${BUILDING_DEFS[dmgKey].short} in ${pDef.name}`;
+                  if (pState.owner === state.playerFaction || spy.owner === state.playerFaction) {
+                    pushEvent(
+                      state,
+                      `SABOTAGE: ${BUILDING_DEFS[dmgKey].short} damaged in ${pDef.name}!`,
+                      'alert',
+                      pDef.id
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (capturedIds.size > 0) {
+          state.spies = state.spies.filter((s) => !capturedIds.has(s.id));
         }
       }
 
@@ -1186,7 +1504,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
             } else if (a.kind === 'move' && a.unitId && a.targetProvinceId) {
               issueMoveOrder(state, a.unitId, a.targetProvinceId, factionId);
             } else if (a.kind === 'diplomacy' && a.targetFactionId && a.diplomacyStatus) {
-              setDiplomacy(state, factionId, a.targetFactionId, a.diplomacyStatus);
+              setDiplomacy(state, factionId, a.targetFactionId, a.diplomacyStatus, hooks);
             } else if (a.kind === 'tribute' && a.targetFactionId) {
               sendTribute(state, factionId, a.targetFactionId);
             } else if (a.kind === 'officer' && a.officerId && a.provinceId) {
@@ -1201,6 +1519,8 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
               sellMarketResource(state, factionId, a.marketResource, a.marketAmount ?? MARKET_LOT_SIZE);
             } else if (a.kind === 'loadout' && a.unitId && a.loadout) {
               setArmyLoadout(state, factionId, a.unitId, a.loadout);
+            } else if (a.kind === 'spy_deploy' && a.provinceId && a.spyType) {
+              deploySpyMission(state, factionId, a.provinceId, a.spyType);
             }
           }
         } catch (err) {
@@ -1226,20 +1546,24 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
     }
   }
 
-  // 2. Concurrent 2-slot Research progression
+  // 2. Concurrent 2-slot Multi-Level Research progression
   for (const factionId of PLAYABLE_FACTIONS) {
     const nation = state.nations[factionId];
+    if (!nation.tech.levels) nation.tech.levels = {};
     for (let i = nation.tech.activeSlots.length - 1; i >= 0; i--) {
       const slot = nation.tech.activeSlots[i];
       slot.remainingSec -= simDt;
       if (slot.remainingSec <= 0) {
         nation.tech.activeSlots.splice(i, 1);
+        const curLvl = getNationTechLevel(nation, slot.techId);
+        const newLvl = Math.max(curLvl + 1, slot.targetLevel ?? 1);
+        nation.tech.levels[slot.techId] = newLvl;
         if (!nation.tech.unlocked.includes(slot.techId)) {
           nation.tech.unlocked.push(slot.techId);
         }
         const node = TECH_MAP[slot.techId];
         if (factionId === state.playerFaction && node) {
-          pushEvent(state, `Research completed: ${node.name}.`, 'tech');
+          pushEvent(state, `Research completed: ${node.name} Lv.${newLvl}.`, 'tech');
           hooks.onCapture?.(true);
         }
       }
@@ -1249,6 +1573,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
   // 3. Province queues, rally points & timers
   for (const pState of Object.values(state.provinces)) {
     pState.underAttackTimer = Math.max(0, pState.underAttackTimer - simDt);
+    pState.aaCooldownSec = Math.max(0, (pState.aaCooldownSec ?? 0) - simDt);
     if (pState.productionQueue.length > 0) {
       const item = pState.productionQueue[0];
       item.remainingSec -= simDt;
@@ -1291,6 +1616,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
     if (unit.hp <= 0) continue;
     unit.hitFlash = Math.max(0, unit.hitFlash - dt * 5);
     unit.attackCooldown = Math.max(0, unit.attackCooldown - simDt);
+    unit.aaCooldownSec = Math.max(0, (unit.aaCooldownSec ?? 0) - simDt);
     unit.smokeTimer -= simDt;
 
     if (unit.toProvinceId) {
@@ -1311,7 +1637,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         unit.lng = curLng;
         unit.heading = computeHeading(fromDef.lat, fromDef.lng, toDef.lat, toDef.lng);
 
-        if (unit.smokeTimer <= 0 && (unit.type === 'bomber' || unit.type === 'cruiser' || unit.type === 'carrier')) {
+        if (unit.smokeTimer <= 0 && (unit.type === 'bomber' || unit.type === 'cruiser' || unit.type === 'carrier' || unit.type === 'destroyer')) {
           unit.smokeTimer = 0.28;
           pushEffect(state, {
             kind: 'smoke',
@@ -1343,6 +1669,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
     if (unit.attackCooldown <= 0) {
       const target = findBestCombatTarget(unit, state);
       if (target) {
+        triggerCoalitionMutualDefense(state, unit.owner, target.owner, hooks);
         const isRangedShot = target.provinceId !== unit.provinceId;
         const dmgBase = computeAttackDamage(
           unit,
@@ -1361,7 +1688,10 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
         if (provState) provState.underAttackTimer = 4.0;
 
         if (UNIT_DEFS[unit.type].domain === 'air' && provState && provState.owner === target.owner) {
-          const rawAa = getAntiAirInterceptChance(state, target.provinceId, target.owner);
+          const rawAa = getAntiAirInterceptChance(state, target.provinceId, target.owner, true);
+          if (rawAa > 0) {
+            triggerAntiAirReload(state, target.provinceId, target.owner);
+          }
           const aaChance = UNIT_DEFS[unit.type].stealth ? rawAa * 0.5 : rawAa;
           if (aaChance > 0 && stepSeededRng(state) < aaChance * 0.5) {
             const aaDmg = Math.round(10 + aaChance * 20);
@@ -1458,6 +1788,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
   if (state.selectedUnitId && !state.units.some((u) => u.id === state.selectedUnitId)) {
     state.selectedUnitId = null;
   }
+  poolHomogeneousProvinceHp(state);
 
   // 5. Province capturing by uncontested land units (lowers morale so garrisons prevent rebellions)
   for (const pState of Object.values(state.provinces)) {
@@ -1477,6 +1808,7 @@ export function stepSimulation(state: GameState, rawDt: number, hooks: SimEventH
 
     if (occupiers.length > 0 && defenders.length === 0) {
       const capOwner = occupiers[0].owner;
+      triggerCoalitionMutualDefense(state, capOwner, pState.owner, hooks);
       if (pState.capturingBy !== capOwner) {
         pState.capturingBy = capOwner;
         pState.captureProgress = 0;
@@ -1591,10 +1923,12 @@ export function migrateCampaignSave(raw: unknown): GameState | null {
       maxHp: typeof p.maxHp === 'number' ? p.maxHp : 100,
       buildings: {
         industry: b.industry ?? 0,
+        local_industry: b.local_industry ?? 0,
         recruiting: b.recruiting ?? (def?.isCapital ? 1 : 0),
         army_base: b.army_base ?? (def?.isCapital ? 1 : 0),
         airbase: b.airbase ?? 0,
         navalbase: b.navalbase ?? 0,
+        hospital: b.hospital ?? 0,
         fort: b.fort ?? 0,
         antiair: b.antiair ?? 0,
         silo: b.silo ?? 0,
@@ -1602,6 +1936,7 @@ export function migrateCampaignSave(raw: unknown): GameState | null {
       captureProgress: p.captureProgress ?? 0,
       capturingBy: p.capturingBy ?? null,
       underAttackTimer: p.underAttackTimer ?? 0,
+      aaCooldownSec: p.aaCooldownSec ?? 0,
       rallyProvinceId: p.rallyProvinceId ?? null,
       productionQueue: Array.isArray(p.productionQueue) ? p.productionQueue : [],
     };
@@ -1612,22 +1947,30 @@ export function migrateCampaignSave(raw: unknown): GameState | null {
     const rawRes = (n.resources ?? {}) as unknown as Partial<Record<string, number>>;
     const legacyTech = (n.tech ?? {}) as {
       unlocked?: string[];
+      levels?: Record<string, number>;
       activeId?: string | null;
       remainingSec?: number;
       totalSec?: number;
-      activeSlots?: Array<{ techId: string; remainingSec: number; totalSec: number }>;
+      activeSlots?: Array<{ techId: string; targetLevel?: number; remainingSec: number; totalSec: number }>;
     };
     const activeSlots = Array.isArray(legacyTech.activeSlots)
-      ? legacyTech.activeSlots
+      ? legacyTech.activeSlots.map((s) => ({ ...s, targetLevel: s.targetLevel ?? 1 }))
       : legacyTech.activeId
         ? [
             {
               techId: legacyTech.activeId,
+              targetLevel: 1,
               remainingSec: legacyTech.remainingSec ?? 15,
               totalSec: legacyTech.totalSec ?? 15,
             },
           ]
         : [];
+    const unlockedList = Array.isArray(legacyTech.unlocked) ? legacyTech.unlocked : [];
+    const levels: Record<string, number> = { ...(legacyTech.levels ?? {}) };
+    for (const tid of unlockedList) {
+      if ((levels[tid] ?? 0) < 1) levels[tid] = 1;
+    }
+    const fDef = getFactionDef(fid);
     migratedNations[fid] = {
       ...n,
       resources: {
@@ -1640,10 +1983,13 @@ export function migrateCampaignSave(raw: unknown): GameState | null {
         money: rawRes.money ?? rawRes.funds ?? 600,
       },
       tech: {
-        unlocked: Array.isArray(legacyTech.unlocked) ? legacyTech.unlocked : [],
+        unlocked: unlockedList,
+        levels,
         activeSlots,
       },
       botId: n.botId ?? DEFAULT_BOT_ASSIGNMENTS[fid] ?? 'standard',
+      militaryDoctrine: n.militaryDoctrine ?? fDef.militaryDoctrine ?? 'european',
+      aiStage: n.aiStage ?? 'open',
       missilesLaunched: n.missilesLaunched ?? 0,
       nukesLaunched: n.nukesLaunched ?? 0,
       unitsDestroyed: n.unitsDestroyed ?? 0,
@@ -1661,6 +2007,7 @@ export function migrateCampaignSave(raw: unknown): GameState | null {
       size: typeof u.size === 'number' && u.size >= 1 ? u.size : 1,
       loadout: u.loadout ?? 'standard',
       boostActive: Boolean(u.boostActive),
+      aaCooldownSec: u.aaCooldownSec ?? 0,
     };
   });
 
@@ -1674,6 +2021,7 @@ export function migrateCampaignSave(raw: unknown): GameState | null {
     rngState: typeof parsed.rngState === 'number' ? parsed.rngState : seed,
     market: parsed.market ?? createInitialMarket(),
     officers: Array.isArray(parsed.officers) ? parsed.officers : [],
+    spies: Array.isArray(parsed.spies) ? parsed.spies : [],
     effects: Array.isArray(parsed.effects) ? parsed.effects : [],
     events: Array.isArray(parsed.events) ? parsed.events : [],
     provinces: migratedProvinces,
