@@ -1,18 +1,31 @@
 import southAsiaGeoRaw from './southAsiaGeo.json';
 import {
-  ArenaDef,
-  ArenaId,
-  BuildingType,
-  IntelCorpusEntry,
-  MissileKind,
-  ProvinceDef,
-  Resources,
-  TechNode,
-  UnitDef,
-  UnitType,
-} from './types';
-
-export {
+  ARENA_LIST,
+  BUILDING_DEFS,
+  DEFAULT_ARENA_ID,
+  INSURGENCY_MORALE_THRESHOLD,
+  LOADOUT_DEFS,
+  MARKET_BASE_PRICES,
+  MARKET_LOT_SIZE,
+  MARKET_SPREAD,
+  MAX_RESEARCH_SLOTS,
+  MISSILE_DEFS,
+  RESOURCE_KEYS,
+  RESOURCE_META,
+  SECONDS_PER_GAME_HOUR,
+  TECH_BRANCHES,
+  TECH_MAP,
+  TECH_NODES,
+  TRADEABLE_RESOURCES,
+  UNIT_DEFS,
+  UNIT_LIST,
+  WAR_CRIME_MORALE_PENALTY,
+  createInitialMarket,
+  createMulberry32,
+  emptyResources,
+  stepSeededRng,
+} from './balance';
+import {
   ALL_FACTION_IDS,
   COUNTRY_LIST,
   DEFAULT_PLAYER_FACTION,
@@ -24,6 +37,50 @@ export {
   getFactionDef,
   isPlayableFaction,
 } from './countries';
+import {
+  BuildingType,
+  IntelCorpusEntry,
+  ProvinceDef,
+  Resources,
+  TradeableResourceKey,
+} from './types';
+
+export {
+  ALL_FACTION_IDS,
+  ARENA_LIST,
+  BUILDING_DEFS,
+  COUNTRY_LIST,
+  DEFAULT_ARENA_ID,
+  DEFAULT_PLAYER_FACTION,
+  FACTION_DEFS,
+  INITIAL_RELATIONS,
+  INSURGENCY_MORALE_THRESHOLD,
+  LOADOUT_DEFS,
+  MARKET_BASE_PRICES,
+  MARKET_LOT_SIZE,
+  MARKET_SPREAD,
+  MAX_RESEARCH_SLOTS,
+  MISSILE_DEFS,
+  NEUTRAL_FACTION_DEF,
+  NEUTRAL_FACTION_ID,
+  PLAYABLE_FACTIONS,
+  RESOURCE_KEYS,
+  RESOURCE_META,
+  SECONDS_PER_GAME_HOUR,
+  TECH_BRANCHES,
+  TECH_MAP,
+  TECH_NODES,
+  TRADEABLE_RESOURCES,
+  UNIT_DEFS,
+  UNIT_LIST,
+  WAR_CRIME_MORALE_PENALTY,
+  createInitialMarket,
+  createMulberry32,
+  emptyResources,
+  getFactionDef,
+  isPlayableFaction,
+  stepSeededRng,
+};
 
 export interface GeoBounds {
   minLat: number;
@@ -43,398 +100,46 @@ export interface GeoContextOutline {
   rings: Array<Array<[number, number]>>;
 }
 
+export interface GeoRiverFeature {
+  name: string;
+  rank: number;
+  lines: Array<Array<[number, number]>>;
+}
+
+export interface GeoLakeFeature {
+  name: string;
+  rings: Array<Array<[number, number]>>;
+}
+
+export interface GeoLandformFeature {
+  name: string;
+  kind: 'mountain' | 'desert' | 'plateau' | 'forest';
+  rings: Array<Array<[number, number]>>;
+}
+
 export interface SouthAsiaGeoData {
   source: string;
   bounds: GeoBounds;
   countries: GeoCountryOutline[];
   context: GeoContextOutline[];
   provinces: Record<string, Array<Array<[number, number]>>>;
+  rivers?: GeoRiverFeature[];
+  lakes?: GeoLakeFeature[];
+  landforms?: GeoLandformFeature[];
 }
 
 export const GEO_DATA = southAsiaGeoRaw as unknown as SouthAsiaGeoData;
 export const MAP_BOUNDS: GeoBounds = GEO_DATA.bounds;
 
-// At 1x speed: 150 real sec per game hour => 3600 real sec (1 real hour) per 24-hour game day.
-export const SECONDS_PER_GAME_HOUR = 150;
-
-export const DEFAULT_ARENA_ID: ArenaId = 'standard_1x';
-
-export const ARENA_LIST: ArenaDef[] = [
-  {
-    id: 'standard_1x',
-    name: 'Standard 1x',
-    speed: 1,
-    paceLabel: '1 day / 1h',
-    description: 'Real-time South & East Asia campaign. 1 game day equals 1 real hour.',
-  },
-  {
-    id: 'flashpoint_4x',
-    name: 'Flashpoint 4x',
-    speed: 4,
-    paceLabel: '1 day / 15m',
-    description: 'Accelerated regional theater. 1 game day equals 15 real minutes.',
-  },
-  {
-    id: 'blitz_10x',
-    name: 'Blitz 10x',
-    speed: 10,
-    paceLabel: '1 day / 6m',
-    description: 'High-tempo arena match. 1 game day equals 6 real minutes.',
-  },
-];
-
-// Country definitions live in src/game/countries.ts (data-driven).
-
-export const UNIT_DEFS: Record<UnitType, UnitDef> = {
-  infantry: {
-    type: 'infantry',
-    name: 'Motorized Infantry',
-    shortName: 'Infantry',
-    domain: 'land',
-    cost: { funds: 90, supplies: 45, manpower: 35 },
-    buildSec: 6,
-    maxHp: 90,
-    attack: 16,
-    defense: 20,
-    speed: 0.22,
-    role: 'Captures territory · Urban defense',
-    bonusVs: { infantry: 1.0, bomber: 0.5 },
-  },
-  tank: {
-    type: 'tank',
-    name: 'Main Battle Tank',
-    shortName: 'Armor',
-    domain: 'land',
-    cost: { funds: 170, supplies: 80, fuel: 50, manpower: 25 },
-    buildSec: 10,
-    maxHp: 170,
-    attack: 36,
-    defense: 28,
-    speed: 0.2,
-    role: 'Heavy breakthrough · Crushes infantry',
-    bonusVs: { infantry: 1.45, artillery: 1.35 },
-  },
-  artillery: {
-    type: 'artillery',
-    name: 'Mobile MLRS',
-    shortName: 'Artillery',
-    domain: 'land',
-    cost: { funds: 155, supplies: 75, fuel: 40, rare: 20, manpower: 20 },
-    buildSec: 9,
-    maxHp: 85,
-    attack: 34,
-    defense: 12,
-    speed: 0.17,
-    range: 1,
-    role: 'Ranged rocket salvo · Fires across borders',
-    bonusVs: { infantry: 1.35, tank: 1.2 },
-  },
-  sam: {
-    type: 'sam',
-    name: 'Mobile SAM Battery',
-    shortName: 'SAM',
-    domain: 'land',
-    cost: { funds: 165, supplies: 65, fuel: 40, rare: 35, manpower: 16 },
-    buildSec: 9,
-    maxHp: 95,
-    attack: 26,
-    defense: 22,
-    speed: 0.2,
-    range: 1,
-    antiAirPower: 0.35,
-    role: 'Anti-air defense · Intercepts jets & missiles',
-    bonusVs: { fighter: 1.6, bomber: 1.9 },
-  },
-  fighter: {
-    type: 'fighter',
-    name: 'Air Superiority Jet',
-    shortName: 'Fighter',
-    domain: 'air',
-    cost: { funds: 195, fuel: 70, rare: 30, manpower: 12 },
-    buildSec: 10,
-    maxHp: 105,
-    attack: 32,
-    defense: 22,
-    speed: 0.52,
-    role: 'Intercepts bombers · Fast air patrol',
-    bonusVs: { bomber: 1.85, fighter: 1.2 },
-    requiresBuilding: { type: 'airbase', level: 1 },
-  },
-  bomber: {
-    type: 'bomber',
-    name: 'Stealth Bomber',
-    shortName: 'Stealth',
-    domain: 'air',
-    cost: { funds: 250, fuel: 95, rare: 45, manpower: 15 },
-    buildSec: 13,
-    maxHp: 115,
-    attack: 44,
-    defense: 16,
-    speed: 0.42,
-    range: 1,
-    role: 'Long-range air strike · Ignores terrain',
-    bonusVs: { tank: 1.4, artillery: 1.5, cruiser: 1.25 },
-    requiresBuilding: { type: 'airbase', level: 1 },
-  },
-  cruiser: {
-    type: 'cruiser',
-    name: 'Missile Cruiser',
-    shortName: 'Cruiser',
-    domain: 'sea',
-    cost: { funds: 260, supplies: 90, fuel: 80, rare: 35 },
-    buildSec: 14,
-    maxHp: 210,
-    attack: 40,
-    defense: 32,
-    speed: 0.19,
-    range: 1,
-    antiAirPower: 0.18,
-    role: 'Sea control · Coastal bombardment',
-    bonusVs: { bomber: 1.5, fighter: 1.25, infantry: 1.2 },
-    requiresBuilding: { type: 'navalbase', level: 1 },
-  },
-  submarine: {
-    type: 'submarine',
-    name: 'Attack Submarine',
-    shortName: 'Submarine',
-    domain: 'sea',
-    cost: { funds: 220, fuel: 65, rare: 50, manpower: 15 },
-    buildSec: 12,
-    maxHp: 145,
-    attack: 46,
-    defense: 22,
-    speed: 0.21,
-    role: 'Sonar ambush · Hunts surface fleets',
-    bonusVs: { cruiser: 1.65 },
-    requiresBuilding: { type: 'navalbase', level: 1 },
-  },
-};
-
-export const UNIT_LIST: UnitType[] = [
-  'infantry',
-  'tank',
-  'artillery',
-  'sam',
-  'fighter',
-  'bomber',
-  'cruiser',
-  'submarine',
-];
-
-export const BUILDING_DEFS: Record<
-  BuildingType,
-  { name: string; short: string; effect: string; baseCostFunds: number; baseCostSupplies: number; buildSec: number; maxLevel: number }
-> = {
-  industry: {
-    name: 'Arms Industry',
-    short: 'Industry',
-    effect: '+35% province resource income per level',
-    baseCostFunds: 130,
-    baseCostSupplies: 70,
-    buildSec: 9,
-    maxLevel: 3,
-  },
-  airbase: {
-    name: 'Airbase',
-    short: 'Airbase',
-    effect: 'Unlocks Fighters & Bombers',
-    baseCostFunds: 160,
-    baseCostSupplies: 85,
-    buildSec: 10,
-    maxLevel: 3,
-  },
-  navalbase: {
-    name: 'Naval Base',
-    short: 'Naval Base',
-    effect: 'Unlocks Cruisers & Submarines at coastal ports',
-    baseCostFunds: 170,
-    baseCostSupplies: 90,
-    buildSec: 11,
-    maxLevel: 3,
-  },
-  fort: {
-    name: 'Bunker Network',
-    short: 'Bunkers',
-    effect: '-16% incoming damage for defenders per level',
-    baseCostFunds: 110,
-    baseCostSupplies: 65,
-    buildSec: 8,
-    maxLevel: 3,
-  },
-  antiair: {
-    name: 'Fixed AA Site',
-    short: 'AA Site',
-    effect: 'Intercepts incoming air raids & missiles (+22% per level)',
-    baseCostFunds: 145,
-    baseCostSupplies: 75,
-    buildSec: 9,
-    maxLevel: 3,
-  },
-  silo: {
-    name: 'Missile Silo',
-    short: 'Silo',
-    effect: 'Lv.1 conventional · Lv.2 nuclear strike capability',
-    baseCostFunds: 240,
-    baseCostSupplies: 120,
-    buildSec: 14,
-    maxLevel: 3,
-  },
-};
-
 export const BUILDING_LIST: BuildingType[] = [
   'industry',
+  'recruiting',
+  'army_base',
   'airbase',
   'navalbase',
   'fort',
   'antiair',
   'silo',
-];
-
-export const MISSILE_DEFS: Record<
-  MissileKind,
-  {
-    name: string;
-    cost: Partial<Resources>;
-    unitDamage: number;
-    moralePenalty: number;
-    buildingDamage: number;
-    targetRelationPenalty: number;
-    globalRelationPenalty: number;
-    minSiloLevel: number;
-    rangeHops: number;
-    requiresTech?: string;
-  }
-> = {
-  conventional: {
-    name: 'Conventional Ballistic Missile',
-    cost: { funds: 180, supplies: 60, rare: 35 },
-    unitDamage: 75,
-    moralePenalty: 20,
-    buildingDamage: 1,
-    targetRelationPenalty: -15,
-    globalRelationPenalty: -5,
-    minSiloLevel: 1,
-    rangeHops: 4,
-  },
-  nuclear: {
-    name: 'Strategic Nuclear Warhead',
-    cost: { funds: 480, supplies: 120, rare: 120 },
-    unitDamage: 220,
-    moralePenalty: 55,
-    buildingDamage: 2,
-    targetRelationPenalty: -75,
-    globalRelationPenalty: -45,
-    minSiloLevel: 2,
-    rangeHops: 8,
-    requiresTech: 'nuclear_1',
-  },
-};
-
-export const TECH_NODES: TechNode[] = [
-  {
-    id: 'armor_1',
-    name: 'Reactive Armor Plating',
-    branch: 'armor',
-    tier: 1,
-    description: 'Increases Main Battle Tank max HP by 20%.',
-    costFunds: 180,
-    costRare: 25,
-    researchSec: 16,
-    effects: { hpMult: { tank: 1.2 } },
-  },
-  {
-    id: 'armor_2',
-    name: 'Autonomous Fire Control',
-    branch: 'armor',
-    tier: 2,
-    description: 'Increases Armor, Infantry & Artillery attack by 22%.',
-    costFunds: 320,
-    costRare: 60,
-    researchSec: 24,
-    requires: 'armor_1',
-    effects: { attackMult: { tank: 1.22, infantry: 1.22, artillery: 1.22 } },
-  },
-  {
-    id: 'air_1',
-    name: 'Low-Observable Coatings',
-    branch: 'air',
-    tier: 1,
-    description: 'Bombers & Fighters gain +15% speed and +15% HP.',
-    costFunds: 200,
-    costRare: 35,
-    researchSec: 18,
-    effects: { speedMult: 1.15, hpMult: { bomber: 1.15, fighter: 1.15 } },
-  },
-  {
-    id: 'air_2',
-    name: 'Precision Stand-Off Munitions',
-    branch: 'air',
-    tier: 2,
-    description: 'Stealth Bombers & Fighters deal +30% strike damage.',
-    costFunds: 340,
-    costRare: 70,
-    researchSec: 24,
-    requires: 'air_1',
-    effects: { attackMult: { bomber: 1.3, fighter: 1.25 } },
-  },
-  {
-    id: 'naval_1',
-    name: 'Passive Sonar Array',
-    branch: 'naval',
-    tier: 1,
-    description: 'Submarines and Cruisers gain +18% attack.',
-    costFunds: 200,
-    costRare: 35,
-    researchSec: 18,
-    effects: { attackMult: { submarine: 1.18, cruiser: 1.18 } },
-  },
-  {
-    id: 'naval_2',
-    name: 'Vertical Launch Grid',
-    branch: 'naval',
-    tier: 2,
-    description: 'Cruisers & Submarines gain +25% HP and +20% attack.',
-    costFunds: 350,
-    costRare: 75,
-    researchSec: 25,
-    requires: 'naval_1',
-    effects: { hpMult: { cruiser: 1.25, submarine: 1.25 }, attackMult: { cruiser: 1.2, submarine: 1.2 } },
-  },
-  {
-    id: 'defense_1',
-    name: 'Industrial Logistics',
-    branch: 'defense',
-    tier: 1,
-    description: '+22% resource income across all owned provinces.',
-    costFunds: 170,
-    costRare: 20,
-    researchSec: 15,
-    effects: { incomeMult: 1.22 },
-  },
-  {
-    id: 'defense_2',
-    name: 'Integrated Missile Shield',
-    branch: 'defense',
-    tier: 2,
-    description: 'All defending units gain +15% fortification mitigation.',
-    costFunds: 300,
-    costRare: 60,
-    researchSec: 22,
-    requires: 'defense_1',
-    effects: { fortBonus: 0.15 },
-  },
-  {
-    id: 'nuclear_1',
-    name: 'Strategic Warhead Program',
-    branch: 'defense',
-    tier: 2,
-    description: 'Unlocks nuclear missile launches from Lv.2+ Missile Silos.',
-    costFunds: 420,
-    costRare: 95,
-    researchSec: 28,
-    requires: 'defense_2',
-    effects: { unlocksNuclear: true },
-  },
 ];
 
 function geoPoly(id: string): Pick<ProvinceDef, 'polygon' | 'polygons'> {
@@ -445,11 +150,140 @@ function geoPoly(id: string): Pick<ProvinceDef, 'polygon' | 'polygons'> {
   };
 }
 
+interface RawProvinceInput {
+  id: string;
+  name: string;
+  countryLabel: string;
+  lat: number;
+  lng: number;
+  isSea: boolean;
+  isCapital?: boolean;
+  isCoastal?: boolean;
+  vpValue: number;
+  initialOwner: string;
+  specialty?: TradeableResourceKey;
+  legacyIncome: {
+    funds?: number;
+    supplies?: number;
+    fuel?: number;
+    manpower?: number;
+    rare?: number;
+    components?: number;
+    electronics?: number;
+  };
+  neighbors: string[];
+  seaNeighbors?: string[];
+  polygon?: Array<[number, number]>;
+  polygons?: Array<Array<[number, number]>>;
+}
+
+const SPECIALTY_BY_ID: Record<string, TradeableResourceKey> = {
+  ind_ladakh: 'rare',
+  ind_jk: 'supplies',
+  ind_delhi: 'electronics',
+  ind_rajasthan: 'fuel',
+  ind_gujarat: 'fuel',
+  ind_up: 'supplies',
+  ind_mp: 'components',
+  ind_west: 'components',
+  ind_east: 'supplies',
+  ind_northeast: 'rare',
+  ind_odisha: 'components',
+  ind_south: 'electronics',
+  ind_deep_south: 'components',
+  ind_andaman: 'fuel',
+  pak_islamabad: 'components',
+  pak_kp: 'supplies',
+  pak_sindh: 'fuel',
+  pak_balochistan: 'rare',
+  chn_xinjiang: 'fuel',
+  chn_tibet: 'rare',
+  chn_qinghai: 'rare',
+  chn_sichuan: 'components',
+  chn_yunnan: 'supplies',
+  chn_beijing: 'electronics',
+  chn_northeast: 'components',
+  chn_central: 'supplies',
+  chn_east: 'electronics',
+  chn_south: 'components',
+  afg_kabul: 'supplies',
+  afg_herat: 'supplies',
+  afg_kandahar: 'rare',
+  mmr_kachin: 'rare',
+  mmr_naypyidaw: 'supplies',
+  mmr_yangon: 'fuel',
+  bgd_dhaka: 'supplies',
+  bgd_chittagong: 'fuel',
+  npl_west: 'supplies',
+  npl_kathmandu: 'rare',
+  btn_thimphu: 'rare',
+  lka_colombo: 'electronics',
+  mdv_male: 'fuel',
+};
+
+function buildProvince(raw: RawProvinceInput): ProvinceDef {
+  if (raw.isSea) {
+    return {
+      id: raw.id,
+      name: raw.name,
+      countryLabel: raw.countryLabel,
+      lat: raw.lat,
+      lng: raw.lng,
+      isSea: true,
+      vpValue: 0,
+      initialOwner: raw.initialOwner,
+      baseIncome: {},
+      neighbors: raw.neighbors,
+      seaNeighbors: raw.seaNeighbors,
+      polygon: raw.polygon ?? [],
+    };
+  }
+
+  const spec = SPECIALTY_BY_ID[raw.id] ?? 'supplies';
+  const f = raw.legacyIncome.funds ?? 14;
+  const sup = (raw.legacyIncome.supplies ?? 10) + (spec === 'supplies' ? 8 : 0);
+  const cmp = Math.round(f * 0.65) + (spec === 'components' ? 8 : 0);
+  const fuel = (raw.legacyIncome.fuel ?? 8) + (spec === 'fuel' ? 8 : 0);
+  const elec = Math.round(f * 0.55 + (raw.isCapital ? 6 : 0)) + (spec === 'electronics' ? 9 : 0);
+  const rare = (raw.legacyIncome.rare ?? 6) + (spec === 'rare' ? 8 : 0);
+  const man = raw.legacyIncome.manpower ?? 10;
+  const mon = Math.round(f * 2.4);
+
+  const baseIncome: Partial<Resources> = {
+    supplies: sup,
+    components: cmp,
+    fuel,
+    electronics: elec,
+    rare,
+    manpower: man,
+    money: mon,
+  };
+
+  return {
+    id: raw.id,
+    name: raw.name,
+    countryLabel: raw.countryLabel,
+    lat: raw.lat,
+    lng: raw.lng,
+    isSea: false,
+    isCapital: raw.isCapital,
+    isCoastal: raw.isCoastal,
+    vpValue: raw.vpValue,
+    population: Math.max(3, Math.round(raw.vpValue * 0.45 + man * 0.1)),
+    resourceSpecialty: spec,
+    initialOwner: raw.initialOwner,
+    baseIncome,
+    neighbors: raw.neighbors,
+    seaNeighbors: raw.seaNeighbors,
+    ...geoPoly(raw.id),
+  };
+}
+
 // 41 real provinces built strictly from Natural Earth 10m Admin-1 clipped to India-POV Admin-0
-// (ne_10m_admin_0_countries_ind.geojson) + 6 strategic Indo-Pacific sea zones.
+// + 6 strategic Indo-Pacific sea zones.
 export const PROVINCE_DEFS: ProvinceDef[] = [
   // === INDIA (14 provinces, India point-of-view) ===
-  {
+  buildProvince({
     id: 'ind_ladakh',
     name: 'Leh',
     countryLabel: 'Ladakh, India',
@@ -458,11 +292,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 8,
     initialOwner: 'india',
-    baseIncome: { funds: 12, supplies: 8, fuel: 6, manpower: 8, rare: 12 },
+    legacyIncome: { funds: 12, supplies: 8, fuel: 6, manpower: 8, rare: 12 },
     neighbors: ['ind_jk', 'ind_delhi', 'pak_kp', 'afg_kabul', 'chn_xinjiang', 'chn_tibet'],
-    ...geoPoly('ind_ladakh'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_jk',
     name: 'Srinagar',
     countryLabel: 'Jammu & Kashmir, India',
@@ -471,11 +304,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 8,
     initialOwner: 'india',
-    baseIncome: { funds: 14, supplies: 10, fuel: 6, manpower: 10, rare: 6 },
+    legacyIncome: { funds: 14, supplies: 10, fuel: 6, manpower: 10, rare: 6 },
     neighbors: ['ind_ladakh', 'ind_delhi', 'pak_kp', 'pak_islamabad'],
-    ...geoPoly('ind_jk'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_delhi',
     name: 'New Delhi',
     countryLabel: 'North India',
@@ -485,11 +317,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCapital: true,
     vpValue: 18,
     initialOwner: 'india',
-    baseIncome: { funds: 30, supplies: 18, fuel: 12, manpower: 20, rare: 8 },
+    legacyIncome: { funds: 30, supplies: 18, fuel: 12, manpower: 20, rare: 8 },
     neighbors: ['ind_ladakh', 'ind_jk', 'ind_rajasthan', 'ind_up', 'pak_islamabad', 'chn_tibet', 'npl_west'],
-    ...geoPoly('ind_delhi'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_rajasthan',
     name: 'Jaipur',
     countryLabel: 'Rajasthan, India',
@@ -498,11 +329,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 8,
     initialOwner: 'india',
-    baseIncome: { funds: 16, supplies: 12, fuel: 10, manpower: 12, rare: 6 },
+    legacyIncome: { funds: 16, supplies: 12, fuel: 10, manpower: 12, rare: 6 },
     neighbors: ['ind_delhi', 'ind_up', 'ind_mp', 'ind_gujarat', 'pak_islamabad', 'pak_sindh'],
-    ...geoPoly('ind_rajasthan'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_gujarat',
     name: 'Ahmedabad',
     countryLabel: 'Gujarat, India',
@@ -512,12 +342,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 10,
     initialOwner: 'india',
-    baseIncome: { funds: 22, supplies: 12, fuel: 14, manpower: 12, rare: 6 },
+    legacyIncome: { funds: 22, supplies: 12, fuel: 14, manpower: 12, rare: 6 },
     neighbors: ['ind_rajasthan', 'ind_mp', 'ind_west', 'pak_sindh'],
     seaNeighbors: ['sea_arabian'],
-    ...geoPoly('ind_gujarat'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_up',
     name: 'Lucknow',
     countryLabel: 'Uttar Pradesh, India',
@@ -526,11 +355,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 10,
     initialOwner: 'india',
-    baseIncome: { funds: 20, supplies: 16, fuel: 8, manpower: 22, rare: 4 },
+    legacyIncome: { funds: 20, supplies: 16, fuel: 8, manpower: 22, rare: 4 },
     neighbors: ['ind_delhi', 'ind_rajasthan', 'ind_mp', 'ind_east', 'npl_west', 'npl_kathmandu'],
-    ...geoPoly('ind_up'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_mp',
     name: 'Bhopal',
     countryLabel: 'Central India',
@@ -539,11 +367,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 8,
     initialOwner: 'india',
-    baseIncome: { funds: 16, supplies: 14, fuel: 8, manpower: 14, rare: 10 },
+    legacyIncome: { funds: 16, supplies: 14, fuel: 8, manpower: 14, rare: 10 },
     neighbors: ['ind_rajasthan', 'ind_gujarat', 'ind_west', 'ind_up', 'ind_east', 'ind_odisha', 'ind_south'],
-    ...geoPoly('ind_mp'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_west',
     name: 'Mumbai',
     countryLabel: 'Maharashtra & Goa, India',
@@ -553,12 +380,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 12,
     initialOwner: 'india',
-    baseIncome: { funds: 28, supplies: 14, fuel: 12, manpower: 16, rare: 8 },
+    legacyIncome: { funds: 28, supplies: 14, fuel: 12, manpower: 16, rare: 8 },
     neighbors: ['ind_gujarat', 'ind_mp', 'ind_south'],
     seaNeighbors: ['sea_arabian'],
-    ...geoPoly('ind_west'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_east',
     name: 'Kolkata',
     countryLabel: 'East India',
@@ -568,12 +394,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 12,
     initialOwner: 'india',
-    baseIncome: { funds: 22, supplies: 16, fuel: 10, manpower: 18, rare: 8 },
+    legacyIncome: { funds: 22, supplies: 16, fuel: 10, manpower: 18, rare: 8 },
     neighbors: ['ind_up', 'ind_mp', 'ind_odisha', 'ind_northeast', 'npl_kathmandu', 'btn_thimphu', 'bgd_dhaka', 'bgd_chittagong', 'chn_tibet'],
     seaNeighbors: ['sea_bengal'],
-    ...geoPoly('ind_east'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_northeast',
     name: 'Guwahati',
     countryLabel: 'Northeast India',
@@ -582,11 +407,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 10,
     initialOwner: 'india',
-    baseIncome: { funds: 16, supplies: 12, fuel: 10, manpower: 12, rare: 10 },
+    legacyIncome: { funds: 16, supplies: 12, fuel: 10, manpower: 12, rare: 10 },
     neighbors: ['ind_east', 'btn_thimphu', 'bgd_dhaka', 'bgd_chittagong', 'chn_tibet', 'mmr_kachin'],
-    ...geoPoly('ind_northeast'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_odisha',
     name: 'Bhubaneswar',
     countryLabel: 'Odisha, India',
@@ -596,12 +420,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 7,
     initialOwner: 'india',
-    baseIncome: { funds: 14, supplies: 12, fuel: 6, manpower: 10, rare: 12 },
+    legacyIncome: { funds: 14, supplies: 12, fuel: 6, manpower: 10, rare: 12 },
     neighbors: ['ind_mp', 'ind_east', 'ind_south'],
     seaNeighbors: ['sea_bengal'],
-    ...geoPoly('ind_odisha'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_south',
     name: 'Bengaluru',
     countryLabel: 'Deccan & Andhra, India',
@@ -611,12 +434,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 12,
     initialOwner: 'india',
-    baseIncome: { funds: 26, supplies: 14, fuel: 8, manpower: 16, rare: 10 },
+    legacyIncome: { funds: 26, supplies: 14, fuel: 8, manpower: 16, rare: 10 },
     neighbors: ['ind_west', 'ind_mp', 'ind_odisha', 'ind_deep_south'],
     seaNeighbors: ['sea_arabian', 'sea_bengal'],
-    ...geoPoly('ind_south'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_deep_south',
     name: 'Chennai',
     countryLabel: 'Tamil Nadu & Kerala, India',
@@ -626,12 +448,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 10,
     initialOwner: 'india',
-    baseIncome: { funds: 22, supplies: 14, fuel: 10, manpower: 14, rare: 8 },
+    legacyIncome: { funds: 22, supplies: 14, fuel: 10, manpower: 14, rare: 8 },
     neighbors: ['ind_south'],
     seaNeighbors: ['sea_arabian', 'sea_bengal', 'sea_indian_south'],
-    ...geoPoly('ind_deep_south'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'ind_andaman',
     name: 'Port Blair',
     countryLabel: 'Andaman & Nicobar, India',
@@ -641,14 +462,13 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 5,
     initialOwner: 'india',
-    baseIncome: { funds: 10, supplies: 6, fuel: 8, manpower: 4, rare: 6 },
+    legacyIncome: { funds: 10, supplies: 6, fuel: 8, manpower: 4, rare: 6 },
     neighbors: [],
     seaNeighbors: ['sea_bengal', 'sea_andaman', 'sea_indian_south'],
-    ...geoPoly('ind_andaman'),
-  },
+  }),
 
   // === PAKISTAN (4 provinces, India-POV border) ===
-  {
+  buildProvince({
     id: 'pak_islamabad',
     name: 'Islamabad',
     countryLabel: 'Punjab & Capital, Pakistan',
@@ -658,11 +478,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCapital: true,
     vpValue: 16,
     initialOwner: 'pakistan',
-    baseIncome: { funds: 26, supplies: 16, fuel: 10, manpower: 18, rare: 6 },
+    legacyIncome: { funds: 26, supplies: 16, fuel: 10, manpower: 18, rare: 6 },
     neighbors: ['ind_jk', 'ind_delhi', 'ind_rajasthan', 'pak_kp', 'pak_sindh', 'pak_balochistan'],
-    ...geoPoly('pak_islamabad'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'pak_kp',
     name: 'Peshawar',
     countryLabel: 'Khyber Pakhtunkhwa, Pakistan',
@@ -671,11 +490,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 8,
     initialOwner: 'pakistan',
-    baseIncome: { funds: 14, supplies: 12, fuel: 8, manpower: 12, rare: 6 },
+    legacyIncome: { funds: 14, supplies: 12, fuel: 8, manpower: 12, rare: 6 },
     neighbors: ['ind_ladakh', 'ind_jk', 'pak_islamabad', 'pak_balochistan', 'afg_kabul'],
-    ...geoPoly('pak_kp'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'pak_sindh',
     name: 'Karachi',
     countryLabel: 'Sindh, Pakistan',
@@ -685,12 +503,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 10,
     initialOwner: 'pakistan',
-    baseIncome: { funds: 22, supplies: 12, fuel: 14, manpower: 12, rare: 6 },
+    legacyIncome: { funds: 22, supplies: 12, fuel: 14, manpower: 12, rare: 6 },
     neighbors: ['ind_rajasthan', 'ind_gujarat', 'pak_islamabad', 'pak_balochistan'],
     seaNeighbors: ['sea_arabian'],
-    ...geoPoly('pak_sindh'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'pak_balochistan',
     name: 'Quetta',
     countryLabel: 'Balochistan, Pakistan',
@@ -700,14 +517,13 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 8,
     initialOwner: 'pakistan',
-    baseIncome: { funds: 14, supplies: 10, fuel: 12, manpower: 8, rare: 12 },
+    legacyIncome: { funds: 14, supplies: 10, fuel: 12, manpower: 8, rare: 12 },
     neighbors: ['pak_islamabad', 'pak_kp', 'pak_sindh', 'afg_kandahar'],
     seaNeighbors: ['sea_arabian'],
-    ...geoPoly('pak_balochistan'),
-  },
+  }),
 
   // === CHINA (10 provinces, India-POV border) ===
-  {
+  buildProvince({
     id: 'chn_xinjiang',
     name: 'Urumqi',
     countryLabel: 'Xinjiang, China',
@@ -716,11 +532,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 9,
     initialOwner: 'china',
-    baseIncome: { funds: 16, supplies: 10, fuel: 16, manpower: 8, rare: 12 },
+    legacyIncome: { funds: 16, supplies: 10, fuel: 16, manpower: 8, rare: 12 },
     neighbors: ['ind_ladakh', 'afg_kabul', 'chn_tibet', 'chn_qinghai'],
-    ...geoPoly('chn_xinjiang'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_tibet',
     name: 'Lhasa',
     countryLabel: 'Tibet (Xizang), China',
@@ -729,11 +544,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 9,
     initialOwner: 'china',
-    baseIncome: { funds: 14, supplies: 8, fuel: 8, manpower: 6, rare: 14 },
+    legacyIncome: { funds: 14, supplies: 8, fuel: 8, manpower: 6, rare: 14 },
     neighbors: ['ind_ladakh', 'ind_delhi', 'ind_east', 'ind_northeast', 'npl_west', 'npl_kathmandu', 'btn_thimphu', 'chn_xinjiang', 'chn_qinghai', 'chn_sichuan', 'chn_yunnan', 'mmr_kachin'],
-    ...geoPoly('chn_tibet'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_qinghai',
     name: 'Xining',
     countryLabel: 'Qinghai & Gansu, China',
@@ -742,11 +556,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 8,
     initialOwner: 'china',
-    baseIncome: { funds: 16, supplies: 12, fuel: 10, manpower: 10, rare: 12 },
+    legacyIncome: { funds: 16, supplies: 12, fuel: 10, manpower: 10, rare: 12 },
     neighbors: ['chn_xinjiang', 'chn_tibet', 'chn_sichuan', 'chn_beijing'],
-    ...geoPoly('chn_qinghai'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_sichuan',
     name: 'Chengdu',
     countryLabel: 'Sichuan & Chongqing, China',
@@ -755,11 +568,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 11,
     initialOwner: 'china',
-    baseIncome: { funds: 24, supplies: 16, fuel: 10, manpower: 16, rare: 10 },
+    legacyIncome: { funds: 24, supplies: 16, fuel: 10, manpower: 16, rare: 10 },
     neighbors: ['chn_tibet', 'chn_qinghai', 'chn_beijing', 'chn_central', 'chn_yunnan'],
-    ...geoPoly('chn_sichuan'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_yunnan',
     name: 'Kunming',
     countryLabel: 'Yunnan & Guizhou, China',
@@ -768,11 +580,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 9,
     initialOwner: 'china',
-    baseIncome: { funds: 18, supplies: 14, fuel: 8, manpower: 12, rare: 10 },
+    legacyIncome: { funds: 18, supplies: 14, fuel: 8, manpower: 12, rare: 10 },
     neighbors: ['chn_tibet', 'chn_sichuan', 'chn_central', 'chn_south', 'mmr_kachin'],
-    ...geoPoly('chn_yunnan'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_beijing',
     name: 'Beijing',
     countryLabel: 'North China',
@@ -783,12 +594,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 18,
     initialOwner: 'china',
-    baseIncome: { funds: 34, supplies: 18, fuel: 14, manpower: 20, rare: 10 },
+    legacyIncome: { funds: 34, supplies: 18, fuel: 14, manpower: 20, rare: 10 },
     neighbors: ['chn_qinghai', 'chn_sichuan', 'chn_central', 'chn_east', 'chn_northeast'],
     seaNeighbors: ['sea_east_china'],
-    ...geoPoly('chn_beijing'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_northeast',
     name: 'Shenyang',
     countryLabel: 'Northeast China',
@@ -798,12 +608,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 9,
     initialOwner: 'china',
-    baseIncome: { funds: 18, supplies: 14, fuel: 14, manpower: 12, rare: 8 },
+    legacyIncome: { funds: 18, supplies: 14, fuel: 14, manpower: 12, rare: 8 },
     neighbors: ['chn_beijing'],
     seaNeighbors: ['sea_east_china'],
-    ...geoPoly('chn_northeast'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_central',
     name: 'Wuhan',
     countryLabel: 'Central China',
@@ -812,11 +621,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 10,
     initialOwner: 'china',
-    baseIncome: { funds: 24, supplies: 18, fuel: 10, manpower: 18, rare: 8 },
+    legacyIncome: { funds: 24, supplies: 18, fuel: 10, manpower: 18, rare: 8 },
     neighbors: ['chn_sichuan', 'chn_yunnan', 'chn_beijing', 'chn_east', 'chn_south'],
-    ...geoPoly('chn_central'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_east',
     name: 'Shanghai',
     countryLabel: 'East China',
@@ -826,12 +634,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 14,
     initialOwner: 'china',
-    baseIncome: { funds: 34, supplies: 18, fuel: 12, manpower: 18, rare: 12 },
+    legacyIncome: { funds: 34, supplies: 18, fuel: 12, manpower: 18, rare: 12 },
     neighbors: ['chn_beijing', 'chn_central', 'chn_south'],
     seaNeighbors: ['sea_east_china', 'sea_south_china'],
-    ...geoPoly('chn_east'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'chn_south',
     name: 'Guangzhou',
     countryLabel: 'South China',
@@ -841,14 +648,13 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 12,
     initialOwner: 'china',
-    baseIncome: { funds: 30, supplies: 16, fuel: 12, manpower: 16, rare: 10 },
+    legacyIncome: { funds: 30, supplies: 16, fuel: 12, manpower: 16, rare: 10 },
     neighbors: ['chn_yunnan', 'chn_central', 'chn_east'],
     seaNeighbors: ['sea_south_china', 'sea_andaman'],
-    ...geoPoly('chn_south'),
-  },
+  }),
 
   // === AFGHANISTAN (3 provinces) ===
-  {
+  buildProvince({
     id: 'afg_kabul',
     name: 'Kabul',
     countryLabel: 'Eastern Afghanistan',
@@ -858,11 +664,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCapital: true,
     vpValue: 14,
     initialOwner: 'afghanistan',
-    baseIncome: { funds: 20, supplies: 14, fuel: 10, manpower: 14, rare: 10 },
+    legacyIncome: { funds: 20, supplies: 14, fuel: 10, manpower: 14, rare: 10 },
     neighbors: ['ind_ladakh', 'pak_kp', 'chn_xinjiang', 'afg_herat', 'afg_kandahar'],
-    ...geoPoly('afg_kabul'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'afg_herat',
     name: 'Herat',
     countryLabel: 'Western Afghanistan',
@@ -871,11 +676,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 6,
     initialOwner: 'afghanistan',
-    baseIncome: { funds: 12, supplies: 10, fuel: 8, manpower: 10, rare: 8 },
+    legacyIncome: { funds: 12, supplies: 10, fuel: 8, manpower: 10, rare: 8 },
     neighbors: ['afg_kabul', 'afg_kandahar'],
-    ...geoPoly('afg_herat'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'afg_kandahar',
     name: 'Kandahar',
     countryLabel: 'Southern Afghanistan',
@@ -884,13 +688,12 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 7,
     initialOwner: 'afghanistan',
-    baseIncome: { funds: 12, supplies: 10, fuel: 8, manpower: 10, rare: 10 },
+    legacyIncome: { funds: 12, supplies: 10, fuel: 8, manpower: 10, rare: 10 },
     neighbors: ['afg_kabul', 'afg_herat', 'pak_balochistan'],
-    ...geoPoly('afg_kandahar'),
-  },
+  }),
 
   // === MYANMAR (3 provinces) ===
-  {
+  buildProvince({
     id: 'mmr_kachin',
     name: 'Myitkyina',
     countryLabel: 'Northern Myanmar',
@@ -899,11 +702,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 7,
     initialOwner: 'myanmar',
-    baseIncome: { funds: 14, supplies: 12, fuel: 8, manpower: 10, rare: 12 },
+    legacyIncome: { funds: 14, supplies: 12, fuel: 8, manpower: 10, rare: 12 },
     neighbors: ['ind_northeast', 'chn_tibet', 'chn_yunnan', 'mmr_naypyidaw'],
-    ...geoPoly('mmr_kachin'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'mmr_naypyidaw',
     name: 'Naypyidaw',
     countryLabel: 'Central Myanmar',
@@ -914,12 +716,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 14,
     initialOwner: 'myanmar',
-    baseIncome: { funds: 22, supplies: 16, fuel: 10, manpower: 14, rare: 8 },
+    legacyIncome: { funds: 22, supplies: 16, fuel: 10, manpower: 14, rare: 8 },
     neighbors: ['mmr_kachin', 'mmr_yangon', 'bgd_chittagong'],
     seaNeighbors: ['sea_bengal'],
-    ...geoPoly('mmr_naypyidaw'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'mmr_yangon',
     name: 'Yangon',
     countryLabel: 'Lower Myanmar',
@@ -929,14 +730,13 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 8,
     initialOwner: 'myanmar',
-    baseIncome: { funds: 18, supplies: 14, fuel: 10, manpower: 12, rare: 6 },
+    legacyIncome: { funds: 18, supplies: 14, fuel: 10, manpower: 12, rare: 6 },
     neighbors: ['mmr_naypyidaw'],
     seaNeighbors: ['sea_bengal', 'sea_andaman'],
-    ...geoPoly('mmr_yangon'),
-  },
+  }),
 
   // === BANGLADESH (2 provinces) ===
-  {
+  buildProvince({
     id: 'bgd_dhaka',
     name: 'Dhaka',
     countryLabel: 'Northern Bangladesh',
@@ -946,11 +746,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCapital: true,
     vpValue: 14,
     initialOwner: 'bangladesh',
-    baseIncome: { funds: 24, supplies: 16, fuel: 10, manpower: 20, rare: 6 },
+    legacyIncome: { funds: 24, supplies: 16, fuel: 10, manpower: 20, rare: 6 },
     neighbors: ['ind_east', 'ind_northeast', 'bgd_chittagong'],
-    ...geoPoly('bgd_dhaka'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'bgd_chittagong',
     name: 'Chittagong',
     countryLabel: 'Southern Bangladesh',
@@ -960,14 +759,13 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 8,
     initialOwner: 'bangladesh',
-    baseIncome: { funds: 18, supplies: 14, fuel: 10, manpower: 14, rare: 6 },
+    legacyIncome: { funds: 18, supplies: 14, fuel: 10, manpower: 14, rare: 6 },
     neighbors: ['ind_east', 'ind_northeast', 'bgd_dhaka', 'mmr_naypyidaw'],
     seaNeighbors: ['sea_bengal'],
-    ...geoPoly('bgd_chittagong'),
-  },
+  }),
 
   // === NEPAL (2 provinces) ===
-  {
+  buildProvince({
     id: 'npl_west',
     name: 'Pokhara',
     countryLabel: 'Western Nepal',
@@ -976,11 +774,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: false,
     vpValue: 6,
     initialOwner: 'nepal',
-    baseIncome: { funds: 12, supplies: 10, fuel: 6, manpower: 10, rare: 8 },
+    legacyIncome: { funds: 12, supplies: 10, fuel: 6, manpower: 10, rare: 8 },
     neighbors: ['ind_delhi', 'ind_up', 'chn_tibet', 'npl_kathmandu'],
-    ...geoPoly('npl_west'),
-  },
-  {
+  }),
+  buildProvince({
     id: 'npl_kathmandu',
     name: 'Kathmandu',
     countryLabel: 'Eastern Nepal',
@@ -990,13 +787,12 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCapital: true,
     vpValue: 14,
     initialOwner: 'nepal',
-    baseIncome: { funds: 20, supplies: 14, fuel: 8, manpower: 14, rare: 8 },
+    legacyIncome: { funds: 20, supplies: 14, fuel: 8, manpower: 14, rare: 8 },
     neighbors: ['ind_up', 'ind_east', 'chn_tibet', 'npl_west'],
-    ...geoPoly('npl_kathmandu'),
-  },
+  }),
 
   // === BHUTAN (1 province) ===
-  {
+  buildProvince({
     id: 'btn_thimphu',
     name: 'Thimphu',
     countryLabel: 'Bhutan',
@@ -1006,13 +802,12 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCapital: true,
     vpValue: 12,
     initialOwner: 'bhutan',
-    baseIncome: { funds: 18, supplies: 12, fuel: 8, manpower: 8, rare: 12 },
+    legacyIncome: { funds: 18, supplies: 12, fuel: 8, manpower: 8, rare: 12 },
     neighbors: ['ind_east', 'ind_northeast', 'chn_tibet'],
-    ...geoPoly('btn_thimphu'),
-  },
+  }),
 
   // === SRI LANKA (1 province) ===
-  {
+  buildProvince({
     id: 'lka_colombo',
     name: 'Colombo',
     countryLabel: 'Sri Lanka',
@@ -1023,14 +818,13 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 14,
     initialOwner: 'sri_lanka',
-    baseIncome: { funds: 24, supplies: 14, fuel: 12, manpower: 12, rare: 10 },
+    legacyIncome: { funds: 24, supplies: 14, fuel: 12, manpower: 12, rare: 10 },
     neighbors: [],
     seaNeighbors: ['sea_arabian', 'sea_bengal', 'sea_indian_south'],
-    ...geoPoly('lka_colombo'),
-  },
+  }),
 
   // === MALDIVES (1 province) ===
-  {
+  buildProvince({
     id: 'mdv_male',
     name: 'Malé',
     countryLabel: 'Maldives',
@@ -1041,14 +835,13 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isCoastal: true,
     vpValue: 10,
     initialOwner: 'maldives',
-    baseIncome: { funds: 20, supplies: 10, fuel: 12, manpower: 6, rare: 10 },
+    legacyIncome: { funds: 20, supplies: 10, fuel: 12, manpower: 6, rare: 10 },
     neighbors: [],
     seaNeighbors: ['sea_arabian', 'sea_indian_south'],
-    ...geoPoly('mdv_male'),
-  },
+  }),
 
   // === STRATEGIC SEA ZONES ===
-  {
+  buildProvince({
     id: 'sea_arabian',
     name: 'Arabian Sea',
     countryLabel: 'Sea Zone',
@@ -1057,12 +850,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: true,
     vpValue: 0,
     initialOwner: 'neutral',
-    baseIncome: {},
+    legacyIncome: {},
     neighbors: [],
     seaNeighbors: ['ind_gujarat', 'ind_west', 'ind_south', 'ind_deep_south', 'pak_sindh', 'pak_balochistan', 'mdv_male', 'lka_colombo', 'sea_indian_south'],
-    polygon: [],
-  },
-  {
+  }),
+  buildProvince({
     id: 'sea_bengal',
     name: 'Bay of Bengal',
     countryLabel: 'Sea Zone',
@@ -1071,12 +863,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: true,
     vpValue: 0,
     initialOwner: 'neutral',
-    baseIncome: {},
+    legacyIncome: {},
     neighbors: [],
     seaNeighbors: ['ind_east', 'ind_odisha', 'ind_south', 'ind_deep_south', 'ind_andaman', 'bgd_chittagong', 'mmr_naypyidaw', 'mmr_yangon', 'lka_colombo', 'sea_indian_south', 'sea_andaman'],
-    polygon: [],
-  },
-  {
+  }),
+  buildProvince({
     id: 'sea_indian_south',
     name: 'Indian Ocean',
     countryLabel: 'Sea Zone',
@@ -1085,12 +876,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: true,
     vpValue: 0,
     initialOwner: 'neutral',
-    baseIncome: {},
+    legacyIncome: {},
     neighbors: [],
     seaNeighbors: ['sea_arabian', 'sea_bengal', 'sea_andaman', 'mdv_male', 'lka_colombo', 'ind_deep_south', 'ind_andaman'],
-    polygon: [],
-  },
-  {
+  }),
+  buildProvince({
     id: 'sea_andaman',
     name: 'Andaman Sea',
     countryLabel: 'Sea Zone',
@@ -1099,12 +889,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: true,
     vpValue: 0,
     initialOwner: 'neutral',
-    baseIncome: {},
+    legacyIncome: {},
     neighbors: [],
     seaNeighbors: ['sea_bengal', 'sea_indian_south', 'sea_south_china', 'ind_andaman', 'mmr_yangon', 'chn_south'],
-    polygon: [],
-  },
-  {
+  }),
+  buildProvince({
     id: 'sea_south_china',
     name: 'South China Sea',
     countryLabel: 'Sea Zone',
@@ -1113,12 +902,11 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: true,
     vpValue: 0,
     initialOwner: 'neutral',
-    baseIncome: {},
+    legacyIncome: {},
     neighbors: [],
     seaNeighbors: ['sea_andaman', 'sea_east_china', 'chn_south', 'chn_east'],
-    polygon: [],
-  },
-  {
+  }),
+  buildProvince({
     id: 'sea_east_china',
     name: 'East China Sea',
     countryLabel: 'Sea Zone',
@@ -1127,11 +915,10 @@ export const PROVINCE_DEFS: ProvinceDef[] = [
     isSea: true,
     vpValue: 0,
     initialOwner: 'neutral',
-    baseIncome: {},
+    legacyIncome: {},
     neighbors: [],
     seaNeighbors: ['sea_south_china', 'chn_east', 'chn_beijing', 'chn_northeast'],
-    polygon: [],
-  },
+  }),
 ];
 
 export const TOTAL_LAND_VP = PROVINCE_DEFS.reduce(
@@ -1147,31 +934,28 @@ export const PROVINCE_MAP: Record<string, ProvinceDef> = Object.fromEntries(
 );
 
 export const INTEL_CORPUS: IntelCorpusEntry[] = [
-  ...UNIT_LIST.map((u) => {
-    const def = UNIT_DEFS[u];
-    return {
-      id: `unit-${u}`,
-      kind: 'unit' as const,
-      title: def.name,
-      subtitle: `${def.domain.toUpperCase()} · ${def.role}`,
-      text: `${def.name} (${def.domain}) HP ${def.maxHp}, ATK ${def.attack}, DEF ${def.defense}, speed ${def.speed}. Cost: ${def.cost.funds ?? 0} funds. ${def.role}.`,
-      refId: u,
-    };
-  }),
+  ...UNIT_LIST.map((def) => ({
+    id: `unit-${def.type}`,
+    kind: 'unit' as const,
+    title: def.name,
+    subtitle: `${def.domain.toUpperCase()} · ${def.role}`,
+    text: `${def.name} (${def.domain}) HP ${def.maxHp}, ATK ${def.attack}, DEF ${def.defense}, speed ${def.speed}. Cost: ${def.cost.money ?? 0} money. ${def.role}.`,
+    refId: def.type,
+  })),
   ...TECH_NODES.map((t) => ({
     id: `tech-${t.id}`,
     kind: 'tech' as const,
     title: t.name,
-    subtitle: `Research · ${t.branch.toUpperCase()} Tier ${t.tier}`,
-    text: `${t.name} in ${t.branch} branch tier ${t.tier}. ${t.description} Cost ${t.costFunds} funds, ${t.costRare} rare materials.`,
+    subtitle: `Research · ${t.branch.toUpperCase()} Day ${t.unlockDay}`,
+    text: `${t.name} in ${t.branch} branch (Day ${t.unlockDay}). ${t.description} ${t.unlocksLabel}.`,
     refId: t.id,
   })),
   ...PROVINCE_DEFS.filter((p) => !p.isSea).map((p) => ({
     id: `prov-${p.id}`,
     kind: 'province' as const,
     title: `${p.name} (${p.countryLabel})`,
-    subtitle: `${p.vpValue} VP · ${p.isCoastal ? 'Coastal Port' : 'Inland'}`,
-    text: `${p.name} in ${p.countryLabel}. Victory Points: ${p.vpValue}. ${p.isCoastal ? 'Coastal naval staging port with sea lane access.' : 'Inland strategic hub.'} Neighbors: ${p.neighbors.join(', ')}.`,
+    subtitle: `${p.vpValue} VP · ${p.isCoastal ? 'Coastal Port' : 'Inland'} · ${(p.resourceSpecialty ?? 'supplies').toUpperCase()}`,
+    text: `${p.name} in ${p.countryLabel}. Victory Points: ${p.vpValue}. Resource specialty: ${p.resourceSpecialty}. ${p.isCoastal ? 'Coastal naval staging port with sea lane access.' : 'Inland strategic hub.'} Neighbors: ${p.neighbors.join(', ')}.`,
     refId: p.id,
   })),
   {
@@ -1179,7 +963,7 @@ export const INTEL_CORPUS: IntelCorpusEntry[] = [
     kind: 'doctrine',
     title: 'Indian Ocean Sea Denial',
     subtitle: 'Naval Counter-Strategy',
-    text: 'Deploy Attack Submarines in the Arabian Sea, Bay of Bengal, and Andaman Sea to intercept enemy Missile Cruisers with a 65% anti-surface bonus.',
+    text: 'Deploy Attack Submarines and Corvettes in the Arabian Sea, Bay of Bengal, and Andaman Sea to intercept enemy cruisers and carriers.',
     refId: 'submarine',
   },
   {
@@ -1187,15 +971,15 @@ export const INTEL_CORPUS: IntelCorpusEntry[] = [
     kind: 'doctrine',
     title: 'High-Altitude Combined Arms',
     subtitle: 'Mountain Frontier Strategy',
-    text: 'Anchor Leh, Lhasa, and Srinagar with Bunkers and Mobile MLRS batteries to attrit armored breakthroughs across the Himalayan passes.',
+    text: 'Anchor Leh, Lhasa, and Srinagar with Bunkers and Mobile Artillery batteries to attrit armored breakthroughs across the Himalayan passes.',
     refId: 'artillery',
   },
   {
-    id: 'doc-econ-boom',
+    id: 'doc-morale-garrison',
     kind: 'doctrine',
-    title: 'Early Industrial Ramp',
-    subtitle: 'Economic Strategy',
-    text: 'Upgrade Arms Industry in capital provinces first and research Industrial Logistics to maximize funds, fuel, and rare materials per game day.',
-    refId: 'defense_1',
+    title: 'Occupational Morale & Insurgency Control',
+    subtitle: 'Stability Doctrine',
+    text: 'Captured cities drop below 34% morale and risk armed insurgency rebellions if left ungarrisoned. Keep infantry until morale recovers.',
+    refId: 'infantry',
   },
 ];

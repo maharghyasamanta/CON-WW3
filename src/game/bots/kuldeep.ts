@@ -12,37 +12,48 @@ import {
   getOwnProvinces,
   isHostilePerceived,
   pickBestMissileStrike,
+  pickSmartLoadout,
+  pickSmartMarketTrade,
   pickSmartOfficerAssignment,
   pickSmartTribute,
 } from './aiCore';
 import { BotStrategy } from './types';
 
 const ECONOMY_RESEARCH_PLAN = [
-  'defense_1',
-  'armor_1',
-  'air_1',
-  'armor_2',
-  'air_2',
-  'defense_2',
-  'naval_1',
-  'naval_2',
-  'nuclear_1',
+  'inf_national_guard',
+  'inf_motorized',
+  'arm_mbt',
+  'sup_towed_arty',
+  'ftr_air_sup',
+  'inf_mechanized',
+  'arm_veteran',
+  'sup_mobile_aa',
+  'sup_mobile_sam',
+  'nav_patrol',
+  'nav_corvette',
+  'nav_destroyer',
+  'sub_attack',
+  'msl_guided',
+  'msl_ballistic',
+  'msl_chemical',
+  'msl_nuclear',
+  'loadout_medical',
 ];
 
 const OPENING_RECRUIT_PLAN: UnitType[] = [
   'infantry',
   'tank',
   'artillery',
-  'tank',
+  'mechanized',
   'fighter',
-  'artillery',
+  'tank',
   'bomber',
 ];
 
 /**
  * KULDEEP Strategy Module (ported ideas from UNO v5 & APEX/Killer 3.0 in GAME-BOT-IIT-MADRAS)
  * Key concepts adapted from grid bot -> grand strategy:
- * - Scripted opening economy ramp (logistics tech + Arms Industry first)
+ * - Scripted opening economy ramp (Arms Industry first)
  * - Army-latch phase switch: builds critical mass (`armyMin`) before flipping to full-theater siege
  * - Danger-radius homeland defense around capitals and high-VP hubs
  * - Coordinated focus-fire pushes prioritizing high-VP enemy capitals when `odds >= 1.0`
@@ -55,7 +66,7 @@ export const kuldeepStrategy: BotStrategy = {
     'Economy-first strategist with a scripted opening ramp, danger-radius capital defense, and an army-latch switch for coordinated VP capital pushes.',
 
   pickResearch(perception) {
-    if (perception.tech.activeId) return null;
+    if (perception.tech.activeSlots.length >= 2) return null;
     for (const tid of ECONOMY_RESEARCH_PLAN) {
       if (canStartResearchPerceived(perception, tid)) return tid;
     }
@@ -68,7 +79,6 @@ export const kuldeepStrategy: BotStrategy = {
       .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
     if (ownProvs.length === 0) return null;
 
-    // Early phase: aggressively ramp Arms Industry in core high-VP hubs (APEX economy-first plan)
     for (const p of ownProvs) {
       const b = p.buildings;
       if (!b) continue;
@@ -77,11 +87,10 @@ export const kuldeepStrategy: BotStrategy = {
       }
     }
 
-    // Secondary phase: airbase/navalbase projection, silos for endgame latch & capital bunkers
     const order: BuildingType[] =
       perception.doctrine === 'naval'
-        ? ['navalbase', 'industry', 'silo', 'airbase', 'antiair', 'fort']
-        : ['airbase', 'silo', 'fort', 'antiair', 'industry', 'navalbase'];
+        ? ['navalbase', 'industry', 'army_base', 'silo', 'airbase', 'antiair', 'fort']
+        : ['army_base', 'airbase', 'silo', 'recruiting', 'fort', 'antiair', 'industry', 'navalbase'];
 
     for (const p of ownProvs) {
       for (const bt of order) {
@@ -99,8 +108,6 @@ export const kuldeepStrategy: BotStrategy = {
       .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
     if (ownProvs.length === 0) return null;
 
-    // No artificial unit cap: limited only by economy, resources, manpower, and production queues
-
     const chosenProv = ownProvs[0];
     const idx = perception.memory.planStep % OPENING_RECRUIT_PLAN.length;
     const plannedType = OPENING_RECRUIT_PLAN[idx];
@@ -110,8 +117,7 @@ export const kuldeepStrategy: BotStrategy = {
       return { provinceId: chosenProv.id, unitType: plannedType };
     }
 
-    // Fallback order when opening unit isn't affordable or lacks airbase/port
-    const fallback: UnitType[] = ['tank', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine', 'cruiser'];
+    const fallback: UnitType[] = ['tank', 'mechanized', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine', 'corvette', 'cruiser'];
     for (const ut of fallback) {
       if (canRecruitPerceived(perception, chosenProv.id, ut)) {
         perception.memory.planStep += 1;
@@ -129,8 +135,7 @@ export const kuldeepStrategy: BotStrategy = {
     const ownProvs = getOwnProvinces(perception);
     const capital = ownProvs.find((p) => p.isCapital) ?? ownProvs[0];
 
-    // UNO v5 / APEX armyLatch: flip permanently into offensive siege posture once critical mass reached
-    const armyMin = Math.max(5, Math.min(10, ownProvs.length + 3));
+    const armyMin = Math.max(4, Math.min(9, ownProvs.length + 2));
     const totalOwnStrength = estimateForceStrength(perception.ownUnits);
     const visibleEnemyStrength = estimateForceStrength(
       perception.visibleEnemyUnits.filter((u) => isHostilePerceived(perception, u.owner))
@@ -141,7 +146,6 @@ export const kuldeepStrategy: BotStrategy = {
       perception.memory.armyLatch = true;
     }
 
-    // Danger-radius homeland defense check (any owned province currently under attack)
     const threatenedProvs = ownProvs
       .filter((p) => p.underAttack || getHostileUnitsInProvince(perception, p.id).length > 0)
       .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
@@ -153,10 +157,8 @@ export const kuldeepStrategy: BotStrategy = {
     for (const unit of idleUnits) {
       const domain = UNIT_DEFS[unit.type].domain;
 
-      // Stay engaged in active same-province battle
       if (getHostileUnitsInProvince(perception, unit.provinceId).length > 0) continue;
 
-      // 1. Danger-radius emergency defense for capital / threatened sectors
       if (threatenedProvs.length > 0 && domain === 'land') {
         const rescue = findShortestDomainTarget(
           unit.provinceId,
@@ -172,7 +174,6 @@ export const kuldeepStrategy: BotStrategy = {
       const neighbors = getAdjacentProvincesForDomain(unit.provinceId, domain);
       if (neighbors.length === 0) continue;
 
-      // 2. If armyLatch is ON: coordinated push toward highest-VP enemy provinces & capitals
       if (perception.memory.armyLatch) {
         let bestTarget: string | null = null;
         let bestScore = -Infinity;
@@ -217,7 +218,6 @@ export const kuldeepStrategy: BotStrategy = {
           }
         }
       } else {
-        // 3. Before latch flips: grab uncontested targets, otherwise rally near capital / border
         const freeTarget = neighbors.find((nId) => {
           const np = perception.provinces[nId];
           if (!np || np.isSea) return false;
@@ -239,9 +239,8 @@ export const kuldeepStrategy: BotStrategy = {
   },
 
   pickMissile(perception) {
-    // UNO v5 saves ordnance until the armyLatch flips, then unleashes coordinated endgame siege strikes
     if (!perception.memory.armyLatch) return null;
-    return pickBestMissileStrike(perception, true, 240);
+    return pickBestMissileStrike(perception, true, 420);
   },
 
   pickOfficer(perception) {
@@ -253,7 +252,7 @@ export const kuldeepStrategy: BotStrategy = {
       ? ['long_bow', 'thunderhead', 'iron_bastion', 'logistics_arc']
       : ['logistics_arc', 'iron_bastion', 'long_bow'];
     for (const officerId of order) {
-      if (canRecruitOfficerPerceived(perception, officerId) && perception.resources.funds >= 400) {
+      if (canRecruitOfficerPerceived(perception, officerId) && perception.resources.money >= 760) {
         return { officerId, provinceId: hub.id };
       }
     }
@@ -261,7 +260,6 @@ export const kuldeepStrategy: BotStrategy = {
   },
 
   pickDiplomacy(perception) {
-    // Stays peaceful while ramping economy; opens war only once armyLatch is ready
     if (!perception.memory.armyLatch) return null;
     const wars = Object.values(perception.diplomacy).filter((s) => s === 'war').length;
     if (wars > 0) return null;
@@ -276,12 +274,19 @@ export const kuldeepStrategy: BotStrategy = {
   },
 
   pickTribute(perception) {
-    // Only sends aid while keeping peaceful economy ramp before armyLatch opens
     if (perception.memory.armyLatch) return null;
-    return pickSmartTribute(perception, 420);
+    return pickSmartTribute(perception, 680);
   },
 
   pickAssignOfficer(perception) {
     return pickSmartOfficerAssignment(perception);
+  },
+
+  pickMarketTrade(perception) {
+    return pickSmartMarketTrade(perception, 600);
+  },
+
+  pickLoadout(perception) {
+    return pickSmartLoadout(perception);
   },
 };

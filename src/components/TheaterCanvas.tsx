@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { LocateFixed, Minus, Plus } from 'lucide-react';
 import { computeVisibleProvinces } from '../game/ai';
 import {
   GEO_DATA,
@@ -6,10 +7,18 @@ import {
   NEUTRAL_FACTION_ID,
   PROVINCE_DEFS,
   PROVINCE_MAP,
+  RESOURCE_META,
   UNIT_DEFS,
   getFactionDef,
 } from '../game/mapData';
-import { canUnitEnter, findRoute, getRangedTargetProvinces, isHostile } from '../game/rules';
+import {
+  canUnitEnter,
+  estimateRouteEtaSec,
+  findRoute,
+  formatDuration,
+  getRangedTargetProvinces,
+  isHostile,
+} from '../game/rules';
 import { FactionId, GameState, UnitEntity } from '../game/types';
 
 interface TheaterCanvasProps {
@@ -19,9 +28,9 @@ interface TheaterCanvasProps {
   onOrderUnitMove: (unitId: string, targetProvinceId: string) => void;
   onTickVisuals?: () => void;
   focusTarget?: { lat: number; lng: number; seq: number } | null;
+  hasRightPanel?: boolean;
 }
 
-// Calibrated regional projection matching official Natural Earth South & East Asia bounds (India POV)
 const COS_MID_LAT = Math.cos(((MAP_BOUNDS.minLat + MAP_BOUNDS.maxLat) / 2) * (Math.PI / 180));
 const LNG_SPAN = (MAP_BOUNDS.maxLng - MAP_BOUNDS.minLng) * COS_MID_LAT;
 const LAT_SPAN = MAP_BOUNDS.maxLat - MAP_BOUNDS.minLat;
@@ -34,7 +43,7 @@ function project(lat: number, lng: number): { x: number; y: number } {
   return { x, y };
 }
 
-function traceRing(ctx: CanvasRenderingContext2D, ring: Array<[number, number]>) {
+function traceRing(ctx: CanvasRenderingContext2D | Path2D, ring: Array<[number, number]>) {
   if (ring.length < 3) return;
   const p0 = project(ring[0][0], ring[0][1]);
   ctx.moveTo(p0.x, p0.y);
@@ -45,86 +54,268 @@ function traceRing(ctx: CanvasRenderingContext2D, ring: Array<[number, number]>)
   ctx.closePath();
 }
 
+interface GeoPathCache {
+  provinces: Map<string, Path2D>;
+  landforms: Array<{ kind: 'mountain' | 'desert' | 'plateau' | 'forest'; path: Path2D }>;
+  lakes: Path2D;
+  majorRivers: Path2D;
+  minorRivers: Path2D;
+  countries: Array<{ id: string; path: Path2D }>;
+  roads: Path2D;
+  seaLanes: Path2D;
+}
+
+let cachedGeoPaths: GeoPathCache | null = null;
+
+function getGeoPathCache(): GeoPathCache {
+  if (cachedGeoPaths) return cachedGeoPaths;
+
+  const provinces = new Map<string, Path2D>();
+  for (const def of PROVINCE_DEFS) {
+    if (def.isSea) continue;
+    const rings = def.polygons ?? (def.polygon.length >= 3 ? [def.polygon] : []);
+    if (rings.length === 0) continue;
+    const p = new Path2D();
+    for (const ring of rings) traceRing(p, ring);
+    provinces.set(def.id, p);
+  }
+
+  const landforms: GeoPathCache['landforms'] = [];
+  for (const lf of GEO_DATA.landforms ?? []) {
+    const p = new Path2D();
+    for (const ring of lf.rings) traceRing(p, ring);
+    landforms.push({ kind: lf.kind, path: p });
+  }
+
+  const lakes = new Path2D();
+  for (const lake of GEO_DATA.lakes ?? []) {
+    for (const ring of lake.rings) traceRing(lakes, ring);
+  }
+
+  const majorRivers = new Path2D();
+  const minorRivers = new Path2D();
+  for (const river of GEO_DATA.rivers ?? []) {
+    const target = river.rank <= 3 ? majorRivers : minorRivers;
+    for (const line of river.lines) {
+      if (line.length < 2) continue;
+      const p0 = project(line[0][0], line[0][1]);
+      target.moveTo(p0.x, p0.y);
+      for (let i = 1; i < line.length; i++) {
+        const pi = project(line[i][0], line[i][1]);
+        target.lineTo(pi.x, pi.y);
+      }
+    }
+  }
+
+  const countries = GEO_DATA.countries.map((c) => {
+    const p = new Path2D();
+    for (const ring of c.rings) traceRing(p, ring);
+    return { id: c.id, path: p };
+  });
+
+  const roads = new Path2D();
+  const seaLanes = new Path2D();
+  const seen = new Set<string>();
+  for (const def of PROVINCE_DEFS) {
+    const from = project(def.lat, def.lng);
+    for (const nid of def.neighbors) {
+      const key = def.id < nid ? `${def.id}|${nid}` : `${nid}|${def.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const nDef = PROVINCE_MAP[nid];
+      if (!nDef) continue;
+      const to = project(nDef.lat, nDef.lng);
+      roads.moveTo(from.x, from.y);
+      roads.lineTo(to.x, to.y);
+    }
+    for (const sid of def.seaNeighbors ?? []) {
+      const key = def.id < sid ? `s:${def.id}|${sid}` : `s:${sid}|${def.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const sDef = PROVINCE_MAP[sid];
+      if (!sDef) continue;
+      const to = project(sDef.lat, sDef.lng);
+      seaLanes.moveTo(from.x, from.y);
+      seaLanes.lineTo(to.x, to.y);
+    }
+  }
+
+  cachedGeoPaths = { provinces, landforms, lakes, majorRivers, minorRivers, countries, roads, seaLanes };
+  return cachedGeoPaths;
+}
+
+function blendHex(hexA: string, hexB: string, ratioB: number): string {
+  const parse = (h: string) => {
+    const clean = h.replace('#', '');
+    if (clean.length !== 6) return [241, 243, 244];
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  };
+  const [ar, ag, ab] = parse(hexA);
+  const [br, bg, bb] = parse(hexB);
+  const r = Math.round(ar * (1 - ratioB) + br * ratioB);
+  const g = Math.round(ag * (1 - ratioB) + bg * ratioB);
+  const b = Math.round(ab * (1 - ratioB) + bb * ratioB);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 function drawFlagMini(ctx: CanvasRenderingContext2D, x: number, y: number, factionId: FactionId) {
   const def = getFactionDef(factionId);
   const style = def.flagStyle;
   ctx.save();
   ctx.translate(x, y);
-  ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(0, -13);
-  ctx.stroke();
 
-  const w = 12;
-  const h = 8;
-  const top = -13;
+  const w = 13;
+  const h = 8.5;
   ctx.fillStyle = def.color;
-  ctx.fillRect(0.5, top, w, h);
+  ctx.fillRect(0, 0, w, h);
 
   if (style && style.bands.length > 0) {
     if (style.layout === 'horizontal') {
       const bandH = h / style.bands.length;
       style.bands.forEach((col, i) => {
         ctx.fillStyle = col;
-        ctx.fillRect(0.5, top + i * bandH, w, bandH + 0.2);
+        ctx.fillRect(0, i * bandH, w, bandH + 0.2);
       });
     } else if (style.layout === 'vertical') {
       const bandW = w / style.bands.length;
       style.bands.forEach((col, i) => {
         ctx.fillStyle = col;
-        ctx.fillRect(0.5 + i * bandW, top, bandW + 0.2, h);
+        ctx.fillRect(i * bandW, 0, bandW + 0.2, h);
       });
     } else {
       ctx.fillStyle = style.bands[0];
-      ctx.fillRect(0.5, top, w, h);
+      ctx.fillRect(0, 0, w, h);
     }
 
-    const eColor = style.emblemColor ?? '#f8fafc';
+    const eColor = style.emblemColor ?? '#ffffff';
     ctx.fillStyle = eColor;
     if (style.emblem === 'dot') {
       ctx.beginPath();
-      ctx.arc(0.5 + w / 2, top + h / 2, 1.8, 0, Math.PI * 2);
+      ctx.arc(w / 2, h / 2, 1.9, 0, Math.PI * 2);
       ctx.fill();
     } else if (style.emblem === 'diamond') {
       ctx.beginPath();
-      ctx.moveTo(0.5 + w / 2, top + 1.5);
-      ctx.lineTo(0.5 + w / 2 + 2.4, top + h / 2);
-      ctx.lineTo(0.5 + w / 2, top + h - 1.5);
-      ctx.lineTo(0.5 + w / 2 - 2.4, top + h / 2);
+      ctx.moveTo(w / 2, 1.5);
+      ctx.lineTo(w / 2 + 2.4, h / 2);
+      ctx.lineTo(w / 2, h - 1.5);
+      ctx.lineTo(w / 2 - 2.4, h / 2);
       ctx.closePath();
       ctx.fill();
     } else if (style.emblem === 'bar-left') {
-      ctx.fillRect(0.5, top, 3.2, h);
+      ctx.fillRect(0, 0, 3.2, h);
       ctx.beginPath();
-      ctx.arc(0.5 + 7.5, top + h / 2, 1.9, 0, Math.PI * 2);
+      ctx.arc(7.8, h / 2, 1.9, 0, Math.PI * 2);
       ctx.fill();
     } else if (style.emblem === 'crescent') {
       ctx.beginPath();
-      ctx.arc(0.5 + w / 2, top + h / 2, 2.2, 0, Math.PI * 2);
+      ctx.arc(w / 2, h / 2, 2.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = style.bands[0];
       ctx.beginPath();
-      ctx.arc(0.5 + w / 2 + 0.9, top + h / 2, 1.8, 0, Math.PI * 2);
+      ctx.arc(w / 2 + 0.9, h / 2, 1.8, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-  ctx.lineWidth = 0.6;
-  ctx.strokeRect(0.5, top, w, h);
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.38)';
+  ctx.lineWidth = 0.7;
+  ctx.strokeRect(0, 0, w, h);
   ctx.restore();
 }
 
-function drawUnitIcon(
+function drawUnitGlyph(ctx: CanvasRenderingContext2D, unit: UnitEntity) {
+  const def = UNIT_DEFS[unit.type];
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (unit.type === 'tank') {
+    ctx.fillRect(-5.5, -2.5, 9, 5);
+    ctx.beginPath();
+    ctx.moveTo(3, 0);
+    ctx.lineTo(7, 0);
+    ctx.stroke();
+  } else if (unit.type === 'artillery') {
+    ctx.fillRect(-5, -2, 6, 4.5);
+    ctx.beginPath();
+    ctx.moveTo(0, -1);
+    ctx.lineTo(6.5, -4.5);
+    ctx.stroke();
+  } else if (unit.type === 'sam' || unit.type === 'theater_defense') {
+    ctx.beginPath();
+    ctx.moveTo(-4, 3);
+    ctx.lineTo(2, -4);
+    ctx.moveTo(0, 3);
+    ctx.lineTo(5.5, -3.5);
+    ctx.stroke();
+  } else if (unit.type === 'radar') {
+    ctx.beginPath();
+    ctx.arc(0, 2, 4.5, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, 2);
+    ctx.lineTo(3, -3.5);
+    ctx.stroke();
+  } else if (unit.type === 'gunship' || unit.type === 'attack_heli') {
+    ctx.beginPath();
+    ctx.moveTo(-6, -3);
+    ctx.lineTo(6, -3);
+    ctx.moveTo(0, -3);
+    ctx.lineTo(0, 2);
+    ctx.stroke();
+    ctx.fillRect(-4, 0.5, 7, 3);
+  } else if (def.domain === 'air') {
+    ctx.beginPath();
+    ctx.moveTo(6.5, 0);
+    ctx.lineTo(-4.5, -5);
+    ctx.lineTo(-2.5, 0);
+    ctx.lineTo(-4.5, 5);
+    ctx.closePath();
+    ctx.fill();
+  } else if (unit.type === 'submarine' || unit.type === 'ssbn') {
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 6, 2.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-1.5, -2.8, 3, 2.2);
+  } else if (def.domain === 'sea') {
+    ctx.beginPath();
+    ctx.moveTo(6.5, 1);
+    ctx.lineTo(-6, 1);
+    ctx.lineTo(-4.5, 4);
+    ctx.lineTo(4.5, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(-2.5, -2.5, 4, 3);
+  } else if (unit.type === 'mechanized' || unit.type === 'recon') {
+    ctx.strokeRect(-5, -3.5, 10, 7);
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Infantry / Special Forces crossed ribbon
+    ctx.beginPath();
+    ctx.moveTo(-4, -3.5);
+    ctx.lineTo(4, 3.5);
+    ctx.moveTo(4, -3.5);
+    ctx.lineTo(-4, 3.5);
+    ctx.stroke();
+  }
+}
+
+function drawPinMarker(
   ctx: CanvasRenderingContext2D,
   unit: UnitEntity,
   isSelected: boolean,
   time: number,
   offsetX = 0,
   offsetY = 0,
-  stackCount = 1,
+  stackRegiments = 1,
   stackHpPct?: number
 ) {
   const pos = project(unit.lat, unit.lng);
@@ -133,192 +324,110 @@ function drawUnitIcon(
   ctx.save();
   ctx.translate(pos.x + offsetX, pos.y + offsetY);
 
+  // Subtle ground shadow under pin
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.2)';
+  ctx.beginPath();
+  ctx.ellipse(0, 7, 10, 3.8, 0, 0, Math.PI * 2);
+  ctx.fill();
+
   if (isSelected) {
     const pulse = 1 + Math.sin(time * 6) * 0.08;
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#1a73e8';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(0, 0, 17 * pulse, 0, Math.PI * 2);
+    ctx.arc(0, -6, 17 * pulse, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  if ((unit.type === 'cruiser' || unit.type === 'submarine') && unit.toProvinceId) {
-    ctx.save();
-    ctx.rotate(unit.heading);
-    ctx.strokeStyle = 'rgba(224,242,254,0.42)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-10, -2);
-    ctx.lineTo(-26, -7);
-    ctx.moveTo(-10, 2);
-    ctx.lineTo(-26, 7);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  ctx.fillStyle = 'rgba(0,0,0,0.48)';
+  // Pin pointer stem
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = fDef.color;
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.ellipse(0, unit.type === 'bomber' ? 10 : 5, 11, 5.5, 0, 0, Math.PI * 2);
+  ctx.moveTo(-4, 0);
+  ctx.lineTo(0, 7);
+  ctx.lineTo(4, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // White card pill container with country color badge & regiment count
+  const pillW = stackRegiments > 1 ? 34 : 24;
+  const pillH = 19;
+  const left = -pillW / 2;
+  const top = -19;
+
+  ctx.fillStyle = unit.hitFlash > 0.15 ? '#fee2e2' : '#ffffff';
+  ctx.strokeStyle = isSelected ? '#1a73e8' : fDef.color;
+  ctx.lineWidth = isSelected ? 2.0 : 1.5;
+  ctx.beginPath();
+  ctx.roundRect(left, top, pillW, pillH, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Colored emblem square inside left of pill
+  ctx.fillStyle = fDef.color;
+  ctx.beginPath();
+  ctx.roundRect(left + 2, top + 2, 16, pillH - 4, 3);
   ctx.fill();
 
   ctx.save();
-  ctx.rotate(unit.heading);
-  const fillMain = unit.hitFlash > 0.15 ? '#ffffff' : fDef.color;
-
-  if (unit.type === 'tank') {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(-10, -6.5, 20, 13);
-    ctx.fillStyle = fillMain;
-    ctx.fillRect(-8.5, -5, 17, 10);
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(-4, -3.5, 8, 7);
-    ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(2, 0);
-    ctx.lineTo(13, 0);
-    ctx.stroke();
-  } else if (unit.type === 'infantry') {
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = fillMain;
-    ctx.beginPath();
-    ctx.arc(0, 0, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(-3.5, -3.5);
-    ctx.lineTo(3.5, 3.5);
-    ctx.moveTo(3.5, -3.5);
-    ctx.lineTo(-3.5, 3.5);
-    ctx.stroke();
-  } else if (unit.type === 'artillery') {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(-10, -5.5, 20, 11);
-    ctx.fillStyle = fillMain;
-    ctx.fillRect(-8.5, -4, 17, 8);
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(-5, -3, 10, 2);
-    ctx.fillRect(-5, 1, 10, 2);
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(0, -4);
-    ctx.lineTo(0, 4);
-    ctx.stroke();
-  } else if (unit.type === 'sam') {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(-10, -6, 20, 12);
-    ctx.fillStyle = fillMain;
-    ctx.fillRect(-8.5, -4.5, 17, 9);
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-4, -3);
-    ctx.lineTo(8, -6);
-    ctx.moveTo(-4, 3);
-    ctx.lineTo(8, 0);
-    ctx.stroke();
-  } else if (unit.type === 'fighter') {
-    ctx.fillStyle = unit.hitFlash > 0.15 ? '#ffffff' : '#334155';
-    ctx.strokeStyle = fDef.borderColor;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(13, 0);
-    ctx.lineTo(2, -3);
-    ctx.lineTo(-4, -11);
-    ctx.lineTo(-8, -10);
-    ctx.lineTo(-5, -2.5);
-    ctx.lineTo(-10, -4.5);
-    ctx.lineTo(-11, -1);
-    ctx.lineTo(-9, 0);
-    ctx.lineTo(-11, 1);
-    ctx.lineTo(-10, 4.5);
-    ctx.lineTo(-5, 2.5);
-    ctx.lineTo(-8, 10);
-    ctx.lineTo(-4, 11);
-    ctx.lineTo(2, 3);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  } else if (unit.type === 'bomber') {
-    ctx.fillStyle = unit.hitFlash > 0.15 ? '#ffffff' : '#1f2937';
-    ctx.strokeStyle = fDef.borderColor;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(13, 0);
-    ctx.lineTo(-5, -13);
-    ctx.lineTo(-10, -10);
-    ctx.lineTo(-4, -3);
-    ctx.lineTo(-7, 0);
-    ctx.lineTo(-4, 3);
-    ctx.lineTo(-10, 10);
-    ctx.lineTo(-5, 13);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  } else if (unit.type === 'cruiser') {
-    ctx.fillStyle = unit.hitFlash > 0.15 ? '#ffffff' : '#cbd5e1';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(14, 0);
-    ctx.lineTo(6, -4.5);
-    ctx.lineTo(-13, -4);
-    ctx.lineTo(-13, 4);
-    ctx.lineTo(6, 4.5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = fillMain;
-    ctx.fillRect(-5, -2.5, 9, 5);
-  } else if (unit.type === 'submarine') {
-    ctx.fillStyle = unit.hitFlash > 0.15 ? '#ffffff' : '#0f172a';
-    ctx.strokeStyle = fDef.borderColor;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 13, 3.6, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(-2, -1.6, 4, 3.2);
-  }
+  ctx.translate(left + 10, top + pillH / 2);
+  drawUnitGlyph(ctx, unit);
   ctx.restore();
 
-  drawFlagMini(ctx, 8, -5, unit.owner);
-
-  if (stackCount > 1) {
+  if (stackRegiments > 1) {
     ctx.fillStyle = '#0f172a';
-    ctx.strokeStyle = fDef.borderColor;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.roundRect(-18, -14, 15, 11, 2.5);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 8.5px "IBM Plex Mono", monospace';
+    ctx.font = '700 9.5px "Inter", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`×${stackCount}`, -10.5, -8.3);
+    ctx.fillText(`${stackRegiments}`, left + 25.5, top + pillH / 2 + 0.5);
     ctx.textBaseline = 'alphabetic';
   }
 
-  const hpPct = stackHpPct ?? Math.max(0, Math.min(1, unit.hp / unit.maxHp));
-  ctx.fillStyle = 'rgba(15,23,42,0.88)';
-  ctx.fillRect(-11, 10, 22, 3.5);
-  ctx.fillStyle = hpPct > 0.5 ? '#22c55e' : hpPct > 0.25 ? '#f59e0b' : '#ef4444';
-  ctx.fillRect(-10.5, 10.5, 21 * hpPct, 2.5);
+  // Mini country flag perched top-right of pin
+  drawFlagMini(ctx, pillW / 2 - 4, top - 4, unit.owner);
 
-  if (unit.vetRank > 0) {
-    ctx.fillStyle = '#facc15';
-    for (let i = 0; i < unit.vetRank; i++) {
-      ctx.fillRect(-9 + i * 5, -13, 3.5, 2.5);
-    }
+  // Health bar across bottom edge of pin card
+  const hpPct = stackHpPct ?? Math.max(0, Math.min(1, unit.hp / Math.max(1, unit.maxHp)));
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(left + 2, top + pillH - 3.5, pillW - 4, 2.2);
+  ctx.fillStyle = hpPct > 0.55 ? '#16a34a' : hpPct > 0.28 ? '#d97706' : '#dc2626';
+  ctx.fillRect(left + 2, top + pillH - 3.5, (pillW - 4) * hpPct, 2.2);
+
+  if (unit.boostActive) {
+    ctx.fillStyle = '#ea580c';
+    ctx.beginPath();
+    ctx.arc(left + 1, top + 1, 3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (unit.loadout !== 'standard') {
+    ctx.fillStyle = '#0284c7';
+    ctx.beginPath();
+    ctx.arc(left + 1, top + 1, 2.7, 0, Math.PI * 2);
+    ctx.fill();
   }
 
+  ctx.restore();
+}
+
+function drawEtaBubble(ctx: CanvasRenderingContext2D, x: number, y: number, label: string, hostile: boolean) {
+  ctx.save();
+  ctx.font = '600 9.5px "Inter", sans-serif';
+  const w = Math.max(30, ctx.measureText(label).width + 12);
+  const h = 17;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = hostile ? '#dc2626' : '#1a73e8';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2, y - h / 2, w, h, 8.5);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = hostile ? '#b91c1c' : '#1e40af';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x, y + 0.5);
   ctx.restore();
 }
 
@@ -329,6 +438,7 @@ export function TheaterCanvas({
   onOrderUnitMove,
   onTickVisuals,
   focusTarget,
+  hasRightPanel = false,
 }: TheaterCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -338,6 +448,7 @@ export function TheaterCanvas({
     y: 0,
     zoom: 1,
   });
+  const [zoomDisplay, setZoomDisplay] = useState(100);
   const dragRef = useRef({
     dragging: false,
     moved: false,
@@ -348,9 +459,14 @@ export function TheaterCanvas({
   });
   const hoverProvinceRef = useRef<string | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
+  const requestDrawRef = useRef<() => void>(() => {});
 
   const callbacksRef = useRef({ onSelectProvince, onSelectUnit, onOrderUnitMove, onTickVisuals });
   callbacksRef.current = { onSelectProvince, onSelectUnit, onOrderUnitMove, onTickVisuals };
+
+  useEffect(() => {
+    requestDrawRef.current();
+  });
 
   useEffect(() => {
     if (!focusTarget) return;
@@ -358,7 +474,23 @@ export function TheaterCanvas({
     camRef.current.x = p.x - BASE_W / 2;
     camRef.current.y = p.y - BASE_H / 2;
     camRef.current.zoom = Math.max(camRef.current.zoom, 1.55);
+    setZoomDisplay(Math.round(camRef.current.zoom * 100));
+    requestDrawRef.current();
   }, [focusTarget]);
+
+  const adjustZoom = (factor: number) => {
+    camRef.current.zoom = Math.max(0.9, Math.min(4.0, camRef.current.zoom * factor));
+    setZoomDisplay(Math.round(camRef.current.zoom * 100));
+    requestDrawRef.current();
+  };
+
+  const resetCamera = () => {
+    camRef.current.x = 0;
+    camRef.current.y = 0;
+    camRef.current.zoom = 1;
+    setZoomDisplay(100);
+    requestDrawRef.current();
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -370,6 +502,7 @@ export function TheaterCanvas({
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.max(1, Math.round(rect.width * dpr));
       canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      requestDrawRef.current();
     };
     resize();
     const ro = new ResizeObserver(resize);
@@ -390,7 +523,6 @@ export function TheaterCanvas({
       return { wx, wy, scale };
     };
 
-    // Match horizontal stack spacing when hit-testing stationary multi-faction provinces
     const hitTest = (clientX: number, clientY: number) => {
       const { wx, wy } = screenToWorld(clientX, clientY);
       const st = stateRef.current;
@@ -411,7 +543,7 @@ export function TheaterCanvas({
       }
 
       let hitUnit: UnitEntity | null = null;
-      let bestUDist = 22;
+      let bestUDist = 24;
       for (const u of st.units) {
         if (visibleIds && u.owner !== st.playerFaction && !visibleIds.has(u.provinceId)) continue;
         const provDef = PROVINCE_MAP[u.provinceId];
@@ -422,14 +554,14 @@ export function TheaterCanvas({
           const anchor = project(provDef.lat, provDef.lng);
           const factions = provFactions.get(u.provinceId) ?? [u.owner];
           const idx = Math.max(0, factions.indexOf(u.owner));
-          const spacing = 30;
+          const spacing = 34;
           const startX = -((factions.length - 1) * spacing) / 2;
           ax = anchor.x + startX + idx * spacing;
-          ay = anchor.y - 19;
+          ay = anchor.y - 22;
         } else {
           const anchor = project(u.lat, u.lng);
           ax = anchor.x;
-          ay = anchor.y;
+          ay = anchor.y - 6;
         }
         const d = Math.hypot(wx - ax, wy - ay);
         const bias = u.owner === st.playerFaction ? -4 : 0;
@@ -463,6 +595,7 @@ export function TheaterCanvas({
         camStartY: camRef.current.y,
       };
       canvas.setPointerCapture(e.pointerId);
+      requestDrawRef.current();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -475,9 +608,13 @@ export function TheaterCanvas({
         const scale = fitScale * camRef.current.zoom;
         camRef.current.x = Math.max(-BASE_W * 0.42, Math.min(BASE_W * 0.42, dragRef.current.camStartX - dx / scale));
         camRef.current.y = Math.max(-BASE_H * 0.4, Math.min(BASE_H * 0.4, dragRef.current.camStartY - dy / scale));
+        requestDrawRef.current();
       } else {
         const { hitProv } = hitTest(e.clientX, e.clientY);
-        hoverProvinceRef.current = hitProv;
+        if (hoverProvinceRef.current !== hitProv) {
+          hoverProvinceRef.current = hitProv;
+          requestDrawRef.current();
+        }
       }
     };
 
@@ -497,6 +634,7 @@ export function TheaterCanvas({
 
         if (e.button === 2 && selectedUnit && selectedUnit.owner === st.playerFaction && hitProv) {
           callbacksRef.current.onOrderUnitMove(selectedUnit.id, hitProv);
+          requestDrawRef.current();
           return;
         }
 
@@ -509,6 +647,7 @@ export function TheaterCanvas({
             const domain = UNIT_DEFS[selectedUnit.type].domain;
             if (pDef && canUnitEnter(domain, pDef) && hitProv !== selectedUnit.provinceId) {
               callbacksRef.current.onOrderUnitMove(selectedUnit.id, hitProv);
+              requestDrawRef.current();
               return;
             }
           }
@@ -520,12 +659,15 @@ export function TheaterCanvas({
           callbacksRef.current.onSelectProvince(hitProv);
         }
       }
+      requestDrawRef.current();
     };
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      camRef.current.zoom = Math.max(0.92, Math.min(3.8, camRef.current.zoom * factor));
+      camRef.current.zoom = Math.max(0.9, Math.min(4.0, camRef.current.zoom * factor));
+      setZoomDisplay(Math.round(camRef.current.zoom * 100));
+      requestDrawRef.current();
     };
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
@@ -533,6 +675,7 @@ export function TheaterCanvas({
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       keysRef.current.add(e.key.toLowerCase());
+      requestDrawRef.current();
     };
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.key.toLowerCase());
@@ -550,6 +693,7 @@ export function TheaterCanvas({
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastDrawTs = 0;
 
     const buildBackgroundLayer = () => {
       const off = document.createElement('canvas');
@@ -558,36 +702,14 @@ export function TheaterCanvas({
       const octx = off.getContext('2d');
       if (!octx) return off;
 
-      // Deep bathymetric ocean gradient
-      const oceanGrad = octx.createRadialGradient(BASE_W * 0.44, BASE_H * 0.62, 60, BASE_W * 0.48, BASE_H * 0.55, BASE_W * 0.72);
-      oceanGrad.addColorStop(0, '#133a5c');
-      oceanGrad.addColorStop(0.55, '#0e2c48');
-      oceanGrad.addColorStop(1, '#091c30');
-      octx.fillStyle = oceanGrad;
+      // Light road-map ocean water (#aad3df)
+      octx.fillStyle = '#aad3df';
       octx.fillRect(0, 0, BASE_W, BASE_H);
 
-      // Subtle lat/lng tactical graticule every 10°
-      octx.strokeStyle = 'rgba(148, 210, 245, 0.08)';
-      octx.lineWidth = 0.8;
-      octx.beginPath();
-      for (let lng = 60; lng <= 130; lng += 10) {
-        const a = project(MAP_BOUNDS.maxLat, lng);
-        const b = project(MAP_BOUNDS.minLat, lng);
-        octx.moveTo(a.x, a.y);
-        octx.lineTo(b.x, b.y);
-      }
-      for (let lat = 0; lat <= 50; lat += 10) {
-        const a = project(lat, MAP_BOUNDS.minLng);
-        const b = project(lat, MAP_BOUNDS.maxLng);
-        octx.moveTo(a.x, a.y);
-        octx.lineTo(b.x, b.y);
-      }
-      octx.stroke();
-
-      // Muted surrounding Natural Earth context landmasses (Iran, Central Asia, Russia, SE Asia, etc.)
-      octx.fillStyle = '#1d3244';
-      octx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
-      octx.lineWidth = 0.9;
+      // Subtle context countries in pale neutral road-map tone
+      octx.fillStyle = '#e8eaed';
+      octx.strokeStyle = '#d2d6dc';
+      octx.lineWidth = 0.85;
       for (const ctxCountry of GEO_DATA.context) {
         octx.beginPath();
         for (const ring of ctxCountry.rings) {
@@ -598,14 +720,112 @@ export function TheaterCanvas({
       }
 
       // Faint Natural Earth attribution label at bottom-left ocean corner
-      octx.fillStyle = 'rgba(148, 163, 184, 0.42)';
-      octx.font = '500 9.5px "DM Sans", sans-serif';
-      octx.fillText('Borders: Natural Earth 10m (India POV)', 14, BASE_H - 12);
+      octx.fillStyle = '#5f6368';
+      octx.font = '500 9.5px "Inter", sans-serif';
+      octx.fillText('Map geometry: Natural Earth 10m (India POV)', 14, BASE_H - 12);
 
       return off;
     };
 
+    const buildDetailLayer = (withMinorRivers: boolean) => {
+      const scaleFactor = 2;
+      const off = document.createElement('canvas');
+      off.width = BASE_W * scaleFactor;
+      off.height = BASE_H * scaleFactor;
+      const octx = off.getContext('2d');
+      if (!octx) return off;
+
+      octx.scale(scaleFactor, scaleFactor);
+      const geoPaths = getGeoPathCache();
+
+      // Natural Earth Landforms (Forests, Deserts, Mountains, Plateaus)
+      if (geoPaths.landforms.length > 0) {
+        for (const lf of geoPaths.landforms) {
+          if (lf.kind === 'forest') octx.fillStyle = 'rgba(187, 226, 179, 0.56)';
+          else if (lf.kind === 'desert') octx.fillStyle = 'rgba(246, 232, 198, 0.5)';
+          else if (lf.kind === 'mountain') octx.fillStyle = 'rgba(218, 224, 230, 0.45)';
+          else octx.fillStyle = 'rgba(235, 228, 214, 0.38)';
+          octx.fill(lf.path);
+        }
+      }
+
+      // Lakes & Rivers
+      octx.fillStyle = '#aad3df';
+      octx.strokeStyle = '#89bcd0';
+      octx.lineWidth = 0.8;
+      octx.fill(geoPaths.lakes);
+      octx.stroke(geoPaths.lakes);
+
+      octx.strokeStyle = '#7cb5e8';
+      octx.lineCap = 'round';
+      octx.lineJoin = 'round';
+      octx.lineWidth = 1.5;
+      octx.stroke(geoPaths.majorRivers);
+      if (withMinorRivers) {
+        octx.lineWidth = 0.95;
+        octx.stroke(geoPaths.minorRivers);
+      }
+
+      // Crisp International Borders from official Natural Earth India-POV outlines
+      octx.save();
+      octx.lineJoin = 'round';
+      octx.lineCap = 'round';
+      octx.globalAlpha = 0.72;
+      octx.lineWidth = 1.65;
+      for (const c of geoPaths.countries) {
+        octx.strokeStyle = getFactionDef(c.id).color;
+        octx.stroke(c.path);
+      }
+      octx.restore();
+
+      // Road Network & Sea Lanes
+      octx.lineCap = 'round';
+      octx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      octx.lineWidth = 2.0;
+      octx.stroke(geoPaths.roads);
+
+      octx.strokeStyle = 'rgba(148, 163, 184, 0.52)';
+      octx.lineWidth = 0.9;
+      octx.stroke(geoPaths.roads);
+
+      octx.strokeStyle = 'rgba(59, 130, 246, 0.3)';
+      octx.lineWidth = 1.0;
+      octx.setLineDash([4, 5]);
+      octx.stroke(geoPaths.seaLanes);
+      octx.setLineDash([]);
+
+      return off;
+    };
+
+    let detailBaseCanvas: HTMLCanvasElement | null = null;
+    let detailZoomedCanvas: HTMLCanvasElement | null = null;
+    let forceRedraw = true;
+
+    const scheduleDraw = () => {
+      forceRedraw = true;
+      if (!rafId) {
+        rafId = requestAnimationFrame(render);
+      }
+    };
+    requestDrawRef.current = scheduleDraw;
+
     const render = (now: number) => {
+      rafId = 0;
+      const st = stateRef.current;
+      const isAnimating =
+        (st.phase === 'playing' && st.speed > 0) ||
+        st.effects.length > 0 ||
+        st.trauma > 0.01 ||
+        dragRef.current.dragging ||
+        keysRef.current.size > 0;
+
+      if (isAnimating && !forceRedraw && now - lastDrawTs < 48) {
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+      forceRedraw = false;
+
+      lastDrawTs = now;
       const dt = Math.min((now - lastTs) / 1000, 0.05);
       lastTs = now;
       const t = now / 1000;
@@ -626,7 +846,6 @@ export function TheaterCanvas({
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const vw = canvas.width / dpr;
       const vh = canvas.height / dpr;
-      const st = stateRef.current;
       const visibleIds =
         st.gameMode === 'spectator'
           ? null
@@ -635,120 +854,69 @@ export function TheaterCanvas({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      ctx.fillStyle = '#091c30';
+      ctx.fillStyle = '#aad3df';
       ctx.fillRect(0, 0, vw, vh);
 
       const fitScale = getFitScale(vw, vh);
-      const scale = fitScale * camRef.current.zoom;
+      const zoom = camRef.current.zoom;
+      const scale = fitScale * zoom;
 
-      const shakeMag = st.trauma * st.trauma * 9;
-      const shakeX = (Math.random() - 0.5) * 2 * shakeMag;
-      const shakeY = (Math.random() - 0.5) * 2 * shakeMag;
+      const shakeMag = st.trauma * st.trauma * 7;
+      const shakeX = Math.sin(t * 73) * shakeMag;
+      const shakeY = Math.cos(t * 91) * shakeMag;
 
       ctx.translate(vw / 2 + shakeX, vh / 2 + shakeY);
       ctx.scale(scale, scale);
       ctx.translate(-BASE_W / 2 - camRef.current.x, -BASE_H / 2 - camRef.current.y);
 
-      // 1. Cached Natural Earth Ocean & Context Landmass Layer
+      // 1. Light Road-View Ocean & Surrounding Context Land
       if (!bgCanvasRef.current) {
         bgCanvasRef.current = buildBackgroundLayer();
       }
       ctx.drawImage(bgCanvasRef.current, 0, 0, BASE_W, BASE_H);
 
-      // 2. Province MultiPolygons colored by owning country
+      const geoPaths = getGeoPathCache();
+
+      // 2. Province Polygons — pale neutral land gently tinted with country hue
       for (const def of PROVINCE_DEFS) {
         if (def.isSea) continue;
-        const rings = def.polygons ?? (def.polygon.length >= 3 ? [def.polygon] : []);
-        if (rings.length === 0) continue;
+        const path = geoPaths.provinces.get(def.id);
+        if (!path) continue;
         const pState = st.provinces[def.id];
         if (!pState) continue;
         const fDef = getFactionDef(pState.owner);
 
-        ctx.beginPath();
-        for (const ring of rings) {
-          traceRing(ctx, ring);
-        }
-
         const isSelected = st.selectedProvinceId === def.id;
         const isHovered = hoverProvinceRef.current === def.id;
         const isFogged = visibleIds !== null && !visibleIds.has(def.id);
-        ctx.save();
-        ctx.globalAlpha = isSelected ? 0.85 : isHovered ? 0.72 : pState.owner === NEUTRAL_FACTION_ID ? 0.35 : 0.62;
-        ctx.fillStyle = fDef.territoryFill;
-        ctx.fill();
+
+        const baseBlend =
+          pState.owner === NEUTRAL_FACTION_ID
+            ? '#edeef0'
+            : blendHex('#f4f5f6', fDef.color, isSelected ? 0.34 : isHovered ? 0.27 : 0.2);
+
+        ctx.fillStyle = baseBlend;
+        ctx.fill(path);
         if (isFogged) {
-          ctx.globalAlpha = 0.42;
-          ctx.fillStyle = '#050d18';
-          ctx.fill();
+          ctx.fillStyle = 'rgba(203, 213, 225, 0.45)';
+          ctx.fill(path);
         }
-        ctx.restore();
 
-        ctx.lineWidth = isSelected ? 2.0 : isHovered ? 1.3 : 0.75;
-        ctx.strokeStyle = isSelected ? '#ffffff' : isHovered ? '#bae6fd' : 'rgba(15, 23, 42, 0.65)';
-        ctx.stroke();
+        ctx.lineWidth = isSelected ? 2.1 : isHovered ? 1.35 : 0.7;
+        ctx.strokeStyle = isSelected ? '#1a73e8' : isHovered ? '#475569' : '#9aa0a6';
+        ctx.stroke(path);
       }
 
-      // 3. Crisp International Borders from official Natural Earth India-POV outlines
-      ctx.save();
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      for (const c of GEO_DATA.countries) {
-        const fDef = getFactionDef(c.id);
-        ctx.beginPath();
-        for (const ring of c.rings) {
-          traceRing(ctx, ring);
-        }
-        ctx.strokeStyle = fDef.borderColor;
-        ctx.globalAlpha = 0.7;
-        ctx.lineWidth = 1.45;
-        ctx.stroke();
+      // 3-5. Pre-rendered Natural Earth Landforms, Lakes, Rivers, Borders & Roads
+      if (zoom >= 1.08) {
+        if (!detailZoomedCanvas) detailZoomedCanvas = buildDetailLayer(true);
+        ctx.drawImage(detailZoomedCanvas, 0, 0, BASE_W, BASE_H);
+      } else {
+        if (!detailBaseCanvas) detailBaseCanvas = buildDetailLayer(false);
+        ctx.drawImage(detailBaseCanvas, 0, 0, BASE_W, BASE_H);
       }
-      ctx.restore();
 
-      // 4. Batched land roads & naval sea lanes
-      ctx.save();
-      ctx.lineCap = 'round';
-      const drawnEdges = new Set<string>();
-      ctx.strokeStyle = 'rgba(241, 245, 249, 0.22)';
-      ctx.lineWidth = 0.9;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      for (const def of PROVINCE_DEFS) {
-        const from = project(def.lat, def.lng);
-        for (const nid of def.neighbors) {
-          const key = def.id < nid ? `${def.id}|${nid}` : `${nid}|${def.id}`;
-          if (drawnEdges.has(key)) continue;
-          drawnEdges.add(key);
-          const nDef = PROVINCE_MAP[nid];
-          if (!nDef) continue;
-          const to = project(nDef.lat, nDef.lng);
-          ctx.moveTo(from.x, from.y);
-          ctx.lineTo(to.x, to.y);
-        }
-      }
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.26)';
-      ctx.lineWidth = 0.9;
-      ctx.setLineDash([2, 6]);
-      ctx.beginPath();
-      for (const def of PROVINCE_DEFS) {
-        const from = project(def.lat, def.lng);
-        for (const sid of def.seaNeighbors ?? []) {
-          const key = def.id < sid ? `s:${def.id}|${sid}` : `s:${sid}|${def.id}`;
-          if (drawnEdges.has(key)) continue;
-          drawnEdges.add(key);
-          const sDef = PROVINCE_MAP[sid];
-          if (!sDef) continue;
-          const to = project(sDef.lat, sDef.lng);
-          ctx.moveTo(from.x, from.y);
-          ctx.lineTo(to.x, to.y);
-        }
-      }
-      ctx.stroke();
-      ctx.restore();
-
-      // 5. Ranged bombardment preview & route preview
+      // 6. Selected Unit Ranged Targets + Route Preview with Floating ETA Bubble
       const selectedUnit = st.selectedUnitId ? st.units.find((u) => u.id === st.selectedUnitId) : null;
       if (selectedUnit && selectedUnit.owner === st.playerFaction) {
         const rangeTargets = getRangedTargetProvinces(selectedUnit);
@@ -764,19 +932,13 @@ export function TheaterCanvas({
               st.units.some(
                 (u) => u.provinceId === tid && isHostile(st, selectedUnit.owner, u.owner)
               );
-            ctx.strokeStyle = hasEnemy ? 'rgba(251, 146, 60, 0.78)' : 'rgba(250, 204, 21, 0.25)';
+            ctx.strokeStyle = hasEnemy ? 'rgba(220, 38, 38, 0.8)' : 'rgba(217, 119, 6, 0.3)';
             ctx.lineWidth = hasEnemy ? 2.0 : 1.0;
             ctx.setLineDash([4, 4]);
             ctx.beginPath();
             ctx.moveTo(originPt.x, originPt.y);
             ctx.quadraticCurveTo((originPt.x + tp.x) / 2, (originPt.y + tp.y) / 2 - 14, tp.x, tp.y);
             ctx.stroke();
-            if (hasEnemy) {
-              ctx.setLineDash([]);
-              ctx.beginPath();
-              ctx.arc(tp.x, tp.y, 13 + Math.sin(t * 5) * 2, 0, Math.PI * 2);
-              ctx.stroke();
-            }
           }
           ctx.restore();
         }
@@ -787,25 +949,40 @@ export function TheaterCanvas({
         const domain = UNIT_DEFS[selectedUnit.type].domain;
         const route = findRoute(selectedUnit.toProvinceId ?? selectedUnit.provinceId, hoverId, domain);
         if (route && route.length > 0) {
+          const targetOwner = st.provinces[hoverId]?.owner;
+          const hostileMove = Boolean(targetOwner && isHostile(st, selectedUnit.owner, targetOwner));
           ctx.save();
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2.6;
-          ctx.setLineDash([8, 6]);
+          ctx.strokeStyle = hostileMove ? '#dc2626' : '#1a73e8';
+          ctx.lineWidth = 3.0;
+          ctx.setLineDash([7, 5]);
           ctx.beginPath();
           const start = project(selectedUnit.lat, selectedUnit.lng);
           ctx.moveTo(start.x, start.y);
+          let lastPt = start;
           for (const rid of route) {
             const rp = PROVINCE_MAP[rid];
             if (!rp) continue;
             const pt = project(rp.lat, rp.lng);
             ctx.lineTo(pt.x, pt.y);
+            lastPt = pt;
           }
           ctx.stroke();
           ctx.restore();
+
+          const etaSec = estimateRouteEtaSec(
+            {
+              ...selectedUnit,
+              toProvinceId: route[0],
+              path: route.slice(1),
+              moveProgress: 0,
+            },
+            st.nations[selectedUnit.owner]
+          );
+          drawEtaBubble(ctx, (start.x + lastPt.x) / 2, (start.y + lastPt.y) / 2, formatDuration(etaSec), hostileMove);
         }
       }
 
-      // Active unit movement arrows
+      // Active unit movement lines with ETA bubbles for selected/player units
       for (const u of st.units) {
         if (!u.toProvinceId) continue;
         if (visibleIds && u.owner !== st.playerFaction && !visibleIds.has(u.provinceId)) continue;
@@ -815,18 +992,32 @@ export function TheaterCanvas({
         const pTo = project(targetDef.lat, targetDef.lng);
         const friendly = u.owner === st.playerFaction;
         const enemy = isHostile(st, st.playerFaction, u.owner);
+        const targetOwner = st.provinces[u.toProvinceId]?.owner;
+        const hostileAttack = Boolean(targetOwner && isHostile(st, u.owner, targetOwner));
+
         ctx.save();
-        ctx.strokeStyle = friendly ? 'rgba(56,189,248,0.65)' : enemy ? 'rgba(248,113,113,0.65)' : 'rgba(251,191,36,0.45)';
-        ctx.lineWidth = friendly ? 2 : 1.4;
+        ctx.strokeStyle = hostileAttack
+          ? 'rgba(220, 38, 38, 0.78)'
+          : friendly
+            ? 'rgba(26, 115, 232, 0.78)'
+            : enemy
+              ? 'rgba(220, 38, 38, 0.65)'
+              : 'rgba(100, 116, 139, 0.55)';
+        ctx.lineWidth = friendly ? 2.4 : 1.6;
         ctx.setLineDash([5, 5]);
         ctx.beginPath();
         ctx.moveTo(pFrom.x, pFrom.y);
         ctx.lineTo(pTo.x, pTo.y);
         ctx.stroke();
         ctx.restore();
+
+        if (u.id === st.selectedUnitId || (friendly && zoom >= 1.18)) {
+          const remSec = Math.max(1, estimateRouteEtaSec(u, st.nations[u.owner]));
+          drawEtaBubble(ctx, (pFrom.x + pTo.x) / 2, (pFrom.y + pTo.y) / 2, formatDuration(remSec), hostileAttack);
+        }
       }
 
-      // 6. Province nodes, labels, capital emblems, attack/capture/production rings
+      // 7. Province Cities, Name(VP) Road Labels, Resource & Port Markers
       for (const def of PROVINCE_DEFS) {
         const pt = project(def.lat, def.lng);
         const pState = st.provinces[def.id];
@@ -837,23 +1028,23 @@ export function TheaterCanvas({
 
         if (def.isSea) {
           ctx.save();
-          ctx.strokeStyle = isSelected || isHovered ? '#7dd3fc' : 'rgba(125,211,252,0.42)';
+          ctx.strokeStyle = isSelected || isHovered ? '#1a73e8' : 'rgba(59, 130, 246, 0.42)';
           ctx.lineWidth = 1.2;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, isSelected ? 15 : 10, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, isSelected ? 14 : 9, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = 'rgba(186,230,253,0.78)';
-          ctx.font = '600 9.5px "DM Sans", sans-serif';
+          ctx.fillStyle = '#336785';
+          ctx.font = '600 9.5px "Inter", sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(def.name.toUpperCase(), pt.x, pt.y + 21);
+          ctx.fillText(def.name.toUpperCase(), pt.x, pt.y + 20);
           ctx.restore();
           continue;
         }
 
         if (pState.underAttackTimer > 0) {
-          const r = 14 + ((t * 28) % 20);
-          const alpha = Math.max(0, 1 - (r - 14) / 20);
-          ctx.strokeStyle = `rgba(239, 68, 68, ${alpha})`;
+          const r = 13 + ((t * 28) % 18);
+          const alpha = Math.max(0, 1 - (r - 13) / 18);
+          ctx.strokeStyle = `rgba(220, 38, 38, ${alpha})`;
           ctx.lineWidth = 2.4;
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
@@ -861,77 +1052,102 @@ export function TheaterCanvas({
         }
 
         if (pState.captureProgress > 0 && pState.capturingBy) {
-          ctx.strokeStyle = getFactionDef(pState.capturingBy).accentColor;
-          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = getFactionDef(pState.capturingBy).color;
+          ctx.lineWidth = 3.0;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 16, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * pState.captureProgress) / 100);
+          ctx.arc(pt.x, pt.y, 15, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * pState.captureProgress) / 100);
           ctx.stroke();
         }
 
         if (pState.productionQueue.length > 0 && pState.owner === st.playerFaction) {
           const item = pState.productionQueue[0];
           const frac = Math.max(0, Math.min(1, 1 - item.remainingSec / Math.max(1, item.totalSec)));
-          ctx.strokeStyle = '#38bdf8';
+          ctx.strokeStyle = '#1a73e8';
           ctx.lineWidth = 2.4;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 13, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+          ctx.arc(pt.x, pt.y, 12, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
           ctx.stroke();
         }
 
-        const r = def.isCapital ? 6.4 : 4.2;
-        ctx.fillStyle = '#0f172a';
+        // City dot / Capital star marker
+        const r = def.isCapital ? 6.0 : 4.2;
+        ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, r + 1.5, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, r + 1.8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = isSelected ? '#ffffff' : fDef.borderColor;
+        ctx.fillStyle = isSelected ? '#1a73e8' : fDef.color;
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
         ctx.fill();
 
         if (def.isCapital) {
           ctx.strokeStyle = fDef.color;
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, r + 4.4, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, r + 4.0, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = '#0f172a';
+          ctx.fillStyle = '#ffffff';
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 2.0, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        ctx.font = def.isCapital ? '700 11px "Barlow Condensed", sans-serif' : '600 9.5px "DM Sans", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.lineWidth = 3.0;
-        ctx.strokeStyle = 'rgba(7, 18, 30, 0.94)';
-        ctx.strokeText(def.name, pt.x, pt.y + (def.isCapital ? 19 : 15));
-        ctx.fillStyle = def.isCapital ? '#f8fafc' : '#e2e8f0';
-        ctx.fillText(def.name, pt.x, pt.y + (def.isCapital ? 19 : 15));
+        // Road-map city label: Name(VP)
+        const showLabel = def.isCapital || def.vpValue >= 8 || zoom >= 1.05 || isSelected || isHovered;
+        if (showLabel) {
+          const cityLabel = `${def.name}(${def.vpValue})`;
+          ctx.font = def.isCapital ? '700 10.5px "Inter", sans-serif' : '600 9.5px "Inter", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 3.2;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+          ctx.strokeText(cityLabel, pt.x, pt.y + (def.isCapital ? 19 : 15));
+          ctx.fillStyle = isSelected ? '#1a73e8' : def.isCapital ? '#111827' : '#374151';
+          ctx.fillText(cityLabel, pt.x, pt.y + (def.isCapital ? 19 : 15));
+        }
 
-        // Subtle infrastructure & officer badges (visible provinces only)
-        if (!visibleIds || visibleIds.has(def.id)) {
-          const badges: Array<{ txt: string; color: string }> = [];
-          if ((pState.buildings.antiair ?? 0) > 0) {
-            badges.push({ txt: `AA${pState.buildings.antiair}`, color: '#38bdf8' });
-          }
-          if ((pState.buildings.silo ?? 0) > 0) {
-            badges.push({ txt: `S${pState.buildings.silo}`, color: '#facc15' });
-          }
+        // Resource specialty + Port + Building markers when zoomed or visible
+        if ((!visibleIds || visibleIds.has(def.id)) && (zoom >= 1.15 || isSelected || def.isCapital)) {
+          const spec = def.resourceSpecialty ?? 'supplies';
+          const specMeta = RESOURCE_META[spec];
+          const badges: Array<{ txt: string; fg: string; bg: string }> = [];
+          badges.push({ txt: specMeta.short, fg: specMeta.color, bg: '#ffffff' });
+          if (def.isCoastal) badges.push({ txt: '⚓', fg: '#0369a1', bg: '#e0f2fe' });
+          if ((pState.buildings.airbase ?? 0) > 0) badges.push({ txt: `✈${pState.buildings.airbase}`, fg: '#1d4ed8', bg: '#eff6ff' });
+          if ((pState.buildings.antiair ?? 0) > 0) badges.push({ txt: `AA${pState.buildings.antiair}`, fg: '#0369a1', bg: '#e0f2fe' });
+          if ((pState.buildings.silo ?? 0) > 0) badges.push({ txt: `S${pState.buildings.silo}`, fg: '#b45309', bg: '#fef3c7' });
           if ((st.officers ?? []).some((o) => o.provinceId === def.id && (o.owner === st.playerFaction || visibleIds === null || visibleIds.has(def.id)))) {
-            badges.push({ txt: '★', color: '#fbbf24' });
+            badges.push({ txt: '★', fg: '#b45309', bg: '#fef3c7' });
           }
+
           if (badges.length > 0) {
-            ctx.font = '700 7.5px "IBM Plex Mono", monospace';
-            const text = badges.map((b) => b.txt).join(' ');
-            ctx.fillStyle = 'rgba(7, 18, 30, 0.85)';
-            ctx.fillRect(pt.x - text.length * 2.6 - 2, pt.y + (def.isCapital ? 21 : 17), text.length * 5.2 + 4, 9);
-            ctx.fillStyle = badges[badges.length - 1].color;
-            ctx.fillText(text, pt.x, pt.y + (def.isCapital ? 28.5 : 24.5));
+            ctx.font = '700 7.5px "Inter", sans-serif';
+            const labelY = pt.y + (def.isCapital ? 28 : 24);
+            let totalW = 0;
+            const widths = badges.map((b) => {
+              const w = ctx.measureText(b.txt).width + 6;
+              totalW += w + 2;
+              return w;
+            });
+            let curX = pt.x - totalW / 2;
+            badges.forEach((b, idx) => {
+              const bw = widths[idx];
+              ctx.fillStyle = b.bg;
+              ctx.strokeStyle = 'rgba(148, 163, 184, 0.7)';
+              ctx.lineWidth = 0.6;
+              ctx.beginPath();
+              ctx.roundRect(curX, labelY - 7, bw, 10, 2.5);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = b.fg;
+              ctx.textAlign = 'center';
+              ctx.fillText(b.txt, curX + bw / 2, labelY + 0.5);
+              curX += bw + 2;
+            });
           }
         }
       }
 
-      // 7. Visual Effects
+      // 8. Visual Effects
       for (const fx of st.effects) {
         const p = project(fx.lat, fx.lng);
         const pct = Math.min(1, fx.age / fx.life);
@@ -945,32 +1161,32 @@ export function TheaterCanvas({
           ctx.stroke();
         } else if (fx.kind === 'explosion') {
           ctx.globalAlpha = 1 - pct;
-          ctx.fillStyle = pct < 0.3 ? '#fef08a' : '#f97316';
+          ctx.fillStyle = pct < 0.3 ? '#fef08a' : '#ea580c';
           ctx.beginPath();
           ctx.arc(p.x, p.y, fx.radius * (0.4 + pct * 0.8), 0, Math.PI * 2);
           ctx.fill();
         } else if (fx.kind === 'nuke') {
           ctx.globalAlpha = 1 - pct;
-          ctx.fillStyle = pct < 0.25 ? '#ffffff' : pct < 0.55 ? '#fef08a' : '#f97316';
+          ctx.fillStyle = pct < 0.25 ? '#ffffff' : pct < 0.55 ? '#fde047' : '#ea580c';
           ctx.beginPath();
           ctx.arc(p.x, p.y, fx.radius * (0.25 + pct * 0.75), 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 3.5 * (1 - pct);
+          ctx.strokeStyle = '#ca8a04';
+          ctx.lineWidth = 3.2 * (1 - pct);
           ctx.beginPath();
           ctx.arc(p.x, p.y, fx.radius * (0.5 + pct * 1.15), 0, Math.PI * 2);
           ctx.stroke();
         } else if (fx.kind === 'intercept') {
           ctx.globalAlpha = 1 - pct;
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = '#1a73e8';
+          ctx.lineWidth = 2.4;
           ctx.setLineDash([4, 4]);
           ctx.beginPath();
           ctx.arc(p.x, p.y, 4 + fx.radius * pct, 0, Math.PI * 2);
           ctx.stroke();
           ctx.setLineDash([]);
         } else if (fx.kind === 'smoke') {
-          ctx.globalAlpha = (1 - pct) * 0.55;
+          ctx.globalAlpha = (1 - pct) * 0.5;
           ctx.fillStyle = fx.color;
           ctx.beginPath();
           ctx.arc(p.x + pct * 6, p.y - pct * 14, fx.radius * (0.7 + pct * 0.9), 0, Math.PI * 2);
@@ -985,7 +1201,7 @@ export function TheaterCanvas({
           ctx.moveTo(p.x + (tp.x - p.x) * Math.max(0, pct - 0.25), p.y + (tp.y - p.y) * Math.max(0, pct - 0.25));
           ctx.lineTo(cx, cy);
           ctx.stroke();
-          ctx.fillStyle = '#fef08a';
+          ctx.fillStyle = '#ea580c';
           ctx.beginPath();
           ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
           ctx.fill();
@@ -993,7 +1209,7 @@ export function TheaterCanvas({
         ctx.restore();
       }
 
-      // 8. NATO-style faction-stacked units
+      // 9. Pin-Style Army Stack Markers
       const movingUnits: UnitEntity[] = [];
       const provinceFactionGroups = new Map<string, Map<FactionId, UnitEntity[]>>();
 
@@ -1014,13 +1230,18 @@ export function TheaterCanvas({
       }
 
       const priorityOrder: Record<string, number> = {
+        carrier: 8,
+        theater_defense: 7,
+        stealth_fighter: 7,
         tank: 6,
         artillery: 5,
+        attack_heli: 5,
         sam: 4.5,
         bomber: 4,
-        fighter: 3,
+        fighter: 3.5,
         cruiser: 5,
         submarine: 4,
+        mechanized: 2.5,
         infantry: 1,
       };
 
@@ -1028,7 +1249,7 @@ export function TheaterCanvas({
         const provDef = PROVINCE_MAP[provId];
         if (!provDef) return;
         const fEntries = Array.from(fMap.entries());
-        const spacing = 30;
+        const spacing = 34;
         const startX = -((fEntries.length - 1) * spacing) / 2;
         fEntries.forEach(([, group], idx) => {
           const selectedInGroup = group.find((u) => u.id === st.selectedUnitId);
@@ -1037,18 +1258,19 @@ export function TheaterCanvas({
             [...group].sort((a, b) => (priorityOrder[b.type] ?? 0) - (priorityOrder[a.type] ?? 0))[0];
           const totalHp = group.reduce((sum, u) => sum + u.hp, 0);
           const totalMax = group.reduce((sum, u) => sum + u.maxHp, 0);
+          const totalSize = group.reduce((sum, u) => sum + (u.size ?? 1), 0);
           const repProj = project(rep.lat, rep.lng);
           const provProj = project(provDef.lat, provDef.lng);
           const ox = provProj.x - repProj.x + startX + idx * spacing;
-          const oy = provProj.y - repProj.y - 19;
-          drawUnitIcon(
+          const oy = provProj.y - repProj.y - 16;
+          drawPinMarker(
             ctx,
             rep,
             Boolean(selectedInGroup),
             t,
             ox,
             oy,
-            group.length,
+            totalSize,
             totalMax > 0 ? Math.max(0, Math.min(1, totalHp / totalMax)) : 1
           );
         });
@@ -1059,17 +1281,20 @@ export function TheaterCanvas({
         return order[UNIT_DEFS[a.type].domain] - order[UNIT_DEFS[b.type].domain];
       });
       for (const unit of sortedMoving) {
-        drawUnitIcon(ctx, unit, unit.id === st.selectedUnitId, t, 0, 0, 1);
+        drawPinMarker(ctx, unit, unit.id === st.selectedUnitId, t, 0, 0, unit.size ?? 1);
       }
 
       ctx.restore();
-      rafId = requestAnimationFrame(render);
+      if (isAnimating) {
+        rafId = requestAnimationFrame(render);
+      }
     };
 
     rafId = requestAnimationFrame(render);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      requestDrawRef.current = () => {};
       ro.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
@@ -1083,13 +1308,52 @@ export function TheaterCanvas({
   }, [stateRef]);
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#091c30]">
+    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#aad3df]">
       <canvas
         ref={canvasRef}
         data-testid="theater-canvas"
-        aria-label="South and East Asia Tactical Theater Map (India Point of View)"
+        aria-label="South and East Asia Road-View Theater Map (India Point of View)"
         className="block h-full w-full cursor-grab active:cursor-grabbing"
       />
+
+      {/* Bottom-Right Google-Maps-Style Zoom Controls */}
+      <div
+        className={`fixed bottom-4 z-20 flex flex-col items-center gap-1.5 rounded-2xl border border-slate-200 bg-white/95 p-1.5 shadow-lg transition-all ${
+          hasRightPanel ? 'right-[372px]' : 'right-4'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => adjustZoom(1.22)}
+          title="Zoom In"
+          aria-label="Zoom In"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-slate-700 transition hover:bg-slate-100 cursor-pointer"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+        <span className="tabular-nums text-[10px] font-semibold text-slate-500">
+          {zoomDisplay}%
+        </span>
+        <button
+          type="button"
+          onClick={() => adjustZoom(0.82)}
+          title="Zoom Out"
+          aria-label="Zoom Out"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-slate-700 transition hover:bg-slate-100 cursor-pointer"
+        >
+          <Minus className="h-4 w-4" />
+        </button>
+        <div className="my-0.5 h-px w-6 bg-slate-200" />
+        <button
+          type="button"
+          onClick={resetCamera}
+          title="Fit Theater"
+          aria-label="Fit Theater"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-slate-700 transition hover:bg-slate-100 cursor-pointer"
+        >
+          <LocateFixed className="h-4 w-4" />
+        </button>
+      </div>
     </div>
   );
 }

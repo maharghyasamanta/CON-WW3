@@ -1,9 +1,10 @@
 import { FactionId } from '../types';
+import { toCountryBot } from './aiCore';
 import { kuldeepStrategy } from './kuldeep';
 import { maharghyaStrategy } from './maharghya';
 import { ALL_EXTRA_BOT_STRATEGIES } from './profiles';
 import { standardStrategy } from './standard';
-import { BotStrategy, BotStrategyId } from './types';
+import { BotStrategy, BotStrategyId, CountryBot } from './types';
 
 const EXTRA_MAP = Object.fromEntries(
   ALL_EXTRA_BOT_STRATEGIES.map((s) => [s.id, s])
@@ -29,7 +30,6 @@ export const BOT_STRATEGIES: Record<BotStrategyId, BotStrategy> = {
 };
 
 export const BOT_STRATEGY_LIST: BotStrategy[] = [
-  // MAHARGHYA suite (8)
   maharghyaStrategy,
   EXTRA_MAP.legend_3,
   EXTRA_MAP.legend,
@@ -38,7 +38,6 @@ export const BOT_STRATEGY_LIST: BotStrategy[] = [
   EXTRA_MAP.starter_python_plus,
   EXTRA_MAP.starter_python,
   EXTRA_MAP.starter_cpp,
-  // KULDEEP suite (7)
   kuldeepStrategy,
   EXTRA_MAP.apex_bot,
   EXTRA_MAP.omni_bot,
@@ -46,25 +45,32 @@ export const BOT_STRATEGY_LIST: BotStrategy[] = [
   EXTRA_MAP.killer_bot_2,
   EXTRA_MAP.uno_v3,
   EXTRA_MAP.uno_v4,
-  // Built-in (1)
   standardStrategy,
 ];
 
-// Default bot assignments for AI countries (Stage 6 adds a full per-country UI bot picker).
+export const COUNTRY_BOTS: Record<BotStrategyId, CountryBot> = Object.fromEntries(
+  BOT_STRATEGY_LIST.map((s) => [s.id, toCountryBot(s)])
+) as Record<BotStrategyId, CountryBot>;
+
 export const DEFAULT_BOT_ASSIGNMENTS: Record<FactionId, BotStrategyId> = {
   india: 'maharghya',
-  pakistan: 'maharghya',
+  pakistan: 'legend_3',
   china: 'kuldeep',
-  bangladesh: 'standard',
-  nepal: 'standard',
+  bangladesh: 'omni_bot',
+  nepal: 'conquest_heuristic',
   bhutan: 'standard',
-  sri_lanka: 'kuldeep',
-  maldives: 'standard',
-  afghanistan: 'maharghya',
-  myanmar: 'kuldeep',
+  sri_lanka: 'uno_v4',
+  maldives: 'starter_python_plus',
+  afghanistan: 'killer_bot_2',
+  myanmar: 'apex_bot',
 };
 
 export function getBotStrategy(id?: BotStrategyId): BotStrategy {
   if (id && BOT_STRATEGIES[id]) return BOT_STRATEGIES[id];
   return standardStrategy;
+}
+
+export function getCountryBot(id?: BotStrategyId): CountryBot {
+  if (id && COUNTRY_BOTS[id]) return COUNTRY_BOTS[id];
+  return COUNTRY_BOTS.standard;
 }

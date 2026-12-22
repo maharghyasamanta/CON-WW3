@@ -1,32 +1,28 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  Award,
+  AlertTriangle,
   Brain,
-  FlaskConical,
+  Cpu,
   Globe,
   Handshake,
   Loader2,
+  Medal,
   Newspaper,
   Radio,
   Search,
   Send,
-  Square,
+  Shield,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
+import { getBotCampaignPlan, getBotStrategy } from '../game/ai';
 import {
-  BOT_STRATEGY_LIST,
-  computeVisibleProvinces,
-  getBotCampaignPlan,
-  getBotStrategy,
-} from '../game/ai';
-import {
-  INTEL_CORPUS,
-  NEUTRAL_FACTION_ID,
+  INSURGENCY_MORALE_THRESHOLD,
   PLAYABLE_FACTIONS,
   PROVINCE_DEFS,
   PROVINCE_MAP,
-  TECH_NODES,
+  UNIT_DEFS,
   getFactionDef,
 } from '../game/mapData';
 import {
@@ -35,611 +31,327 @@ import {
   getOfficerBonusValue,
   getOfficerXpForNextLevel,
 } from '../game/officers';
-import { formatDuration, getGlobalRankings, getVictoryPoints } from '../game/rules';
-import { startGenieWorld, GenieWorldHandle } from '../game/genieClient';
-import { BotStrategyId, DiplomaticStatus, FactionId, GameState } from '../game/types';
+import {
+  getCoalitionVictoryPoints,
+  getGlobalRankings,
+  getVictoryPoints,
+} from '../game/rules';
+import {
+  DiplomaticStatus,
+  FactionId,
+  GameState,
+  IntelCorpusEntry,
+} from '../game/types';
+import {
+  deepStrategyAdvice,
+  fastTacticalAdvice,
+  fetchLiveGlobalBriefing,
+  requestGenieSession,
+  semanticIntelSearch,
+} from '../services/geminiClient';
 import { ActiveDrawer } from './HudOverlay';
+import { NationFlag } from './NationFlag';
 
 interface CommandDrawersProps {
-  activeDrawer: ActiveDrawer;
   gameState: GameState;
+  activeDrawer: ActiveDrawer;
+  intelCorpus: IntelCorpusEntry[];
   onClose: () => void;
-  onStartResearch: (techId: string) => void;
+  onFocusProvince: (provinceId: string) => void;
   onSetDiplomacy: (target: FactionId, status: DiplomaticStatus) => void;
   onSendTribute: (target: FactionId) => void;
   onRecruitOfficer: (officerId: string, provinceId: string) => void;
   onAssignOfficer: (officerId: string, provinceId: string) => void;
-  onFocusProvince: (provinceId: string) => void;
-  onSpectateFaction?: (factionId: FactionId) => void;
-  onChangeBotAssignment?: (factionId: FactionId, botId: BotStrategyId) => void;
 }
 
 type IntelTab = 'tactical' | 'strategy' | 'search' | 'research' | 'recon';
 
-export function CommandDrawers({
-  activeDrawer,
+export const CommandDrawers: React.FC<CommandDrawersProps> = ({
   gameState,
+  activeDrawer,
+  intelCorpus,
   onClose,
-  onStartResearch,
+  onFocusProvince,
   onSetDiplomacy,
   onSendTribute,
   onRecruitOfficer,
   onAssignOfficer,
-  onFocusProvince,
-  onSpectateFaction,
-  onChangeBotAssignment,
-}: CommandDrawersProps) {
+}) => {
   const [intelTab, setIntelTab] = useState<IntelTab>('tactical');
+  const [tacticalPrompt, setTacticalPrompt] = useState(
+    'Suggest immediate priority moves for our next offensive.'
+  );
+  const [tacticalOut, setTacticalOut] = useState('');
+  const [tacticalBusy, setTacticalBusy] = useState(false);
+  const [tacticalErr, setTacticalErr] = useState('');
+
+  const [strategyOut, setStrategyOut] = useState('');
+  const [strategyBusy, setStrategyBusy] = useState(false);
+  const [strategyErr, setStrategyErr] = useState('');
+
+  const [searchQuery, setSearchQuery] = useState('anti-armor helicopter tank counter');
+  const [searchResults, setSearchResults] = useState<
+    Array<{ entry: IntelCorpusEntry; score: number }>
+  >([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchErr, setSearchErr] = useState('');
+
+  const [researchQuery, setResearchQuery] = useState(
+    'Modern South Asia missile defense doctrine and carrier deterrence'
+  );
+  const [researchOut, setResearchOut] = useState('');
+  const [researchBusy, setResearchBusy] = useState(false);
+  const [researchErr, setResearchErr] = useState('');
+
+  const [geniePrompt, setGeniePrompt] = useState(
+    'Himalayan high-altitude forward airbase at dawn under radar alert'
+  );
+  const [genieInfo, setGenieInfo] = useState<{
+    sessionId?: string;
+    embedUrl?: string;
+    message?: string;
+    status?: string;
+  } | null>(null);
+  const [genieBusy, setGenieBusy] = useState(false);
+
   const [officerTargetProv, setOfficerTargetProv] = useState<string>('');
 
-  // Tactical (gemini-3.5-flash-lite)
-  const [tacticalPrompt, setTacticalPrompt] = useState('What should I prioritize next turn?');
-  const [tacticalOut, setTacticalOut] = useState('');
-  const [tacticalErr, setTacticalErr] = useState('');
-  const [tacticalBusy, setTacticalBusy] = useState(false);
-
-  // Strategy (gemini-4-carbon, thinking_level: high)
-  const [strategyPrompt, setStrategyPrompt] = useState('Design a two-front campaign plan to win VP control.');
-  const [strategyOut, setStrategyOut] = useState('');
-  const [strategyThoughts, setStrategyThoughts] = useState('');
-  const [strategyErr, setStrategyErr] = useState('');
-  const [strategyBusy, setStrategyBusy] = useState(false);
-
-  // Semantic Search (gemini-embedding-2)
-  const [searchQuery, setSearchQuery] = useState('how to counter enemy missile cruisers');
-  const [searchResults, setSearchResults] = useState<Array<{ id: string; score: number }>>([]);
-  const [searchErr, setSearchErr] = useState('');
-  const [searchBusy, setSearchBusy] = useState(false);
-
-  // Deep Research (deep-research-preview-04-2026)
-  const [researchTopic, setResearchTopic] = useState('North Atlantic naval chokepoints and submarine warfare');
-  const [researchStatus, setResearchStatus] = useState('');
-  const [researchOut, setResearchOut] = useState('');
-  const [researchCitations, setResearchCitations] = useState<Array<{ url: string; title?: string }>>([]);
-  const [researchErr, setResearchErr] = useState('');
-  const [researchBusy, setResearchBusy] = useState(false);
-  const pollRef = useRef<number | null>(null);
-
-  // Live Field Recon (models/genie-4 WebRTC)
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const genieRef = useRef<GenieWorldHandle | null>(null);
-  const [genieStatus, setGenieStatus] = useState<'idle' | 'connecting' | 'live' | 'error'>('idle');
-  const [genieErr, setGenieErr] = useState('');
-
-  // Clean up Genie 4 & research polling on unmount / close
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
-      if (genieRef.current) {
-        genieRef.current.stop().catch(() => {});
-        genieRef.current = null;
-      }
-    };
-  }, []);
-
-  if (activeDrawer === 'none') return null;
+  if (
+    activeDrawer === 'none' ||
+    activeDrawer === 'admin' ||
+    activeDrawer === 'research'
+  ) {
+    return null;
+  }
 
   const nation = gameState.nations[gameState.playerFaction];
+  const playerDef = getFactionDef(gameState.playerFaction);
+  const rankings = getGlobalRankings(gameState);
+  const readOnly = gameState.gameMode === 'spectator';
 
   const buildTheaterSnapshot = () => {
-    const visibleIds =
-      gameState.gameMode === 'spectator'
-        ? null
-        : computeVisibleProvinces(gameState, gameState.playerFaction);
-    const myProvs = Object.values(gameState.provinces)
-      .filter((p) => p.owner === gameState.playerFaction)
-      .map((p) => PROVINCE_MAP[p.id]?.name);
-    const myUnits = gameState.units.filter((u) => u.owner === gameState.playerFaction);
-    const visibleEnemyUnits = gameState.units.filter(
-      (u) =>
-        u.owner !== gameState.playerFaction &&
-        u.owner !== NEUTRAL_FACTION_ID &&
-        (visibleIds === null || visibleIds.has(u.provinceId))
-    );
+    const ownedProvs = Object.values(gameState.provinces)
+      .filter((p) => p.owner === gameState.playerFaction && !PROVINCE_MAP[p.id]?.isSea)
+      .map((p) => {
+        const def = PROVINCE_MAP[p.id];
+        return `${def.name} (VP ${def.vpValue}, Morale ${Math.round(p.hp)}%)`;
+      });
+    const playerUnits = gameState.units
+      .filter((u) => u.owner === gameState.playerFaction && u.hp > 0)
+      .map(
+        (u) =>
+          `${u.name} (${UNIT_DEFS[u.type].name}) at ${PROVINCE_MAP[u.provinceId]?.name ?? u.provinceId}`
+      );
+    const hostileUnits = gameState.units
+      .filter(
+        (u) =>
+          u.owner !== gameState.playerFaction &&
+          nation.diplomacy[u.owner] === 'war' &&
+          u.hp > 0
+      )
+      .slice(0, 14)
+      .map(
+        (u) =>
+          `${getFactionDef(u.owner).shortName} ${UNIT_DEFS[u.type].shortName} at ${PROVINCE_MAP[u.provinceId]?.name ?? u.provinceId}`
+      );
     return {
       day: gameState.day,
-      faction: getFactionDef(gameState.playerFaction).name,
+      hour: gameState.hour,
+      faction: playerDef.name,
       vp: getVictoryPoints(gameState, gameState.playerFaction),
       vpTarget: gameState.vpTarget,
-      resources: {
-        funds: Math.round(nation.resources.funds),
-        supplies: Math.round(nation.resources.supplies),
-        fuel: Math.round(nation.resources.fuel),
-        rare: Math.round(nation.resources.rare),
-      },
-      provincesOwned: myProvs,
-      friendlyUnits: myUnits.length,
-      visibleRivalUnits: visibleEnemyUnits.length,
-      wars: Object.entries(nation.diplomacy)
-        .filter(([, st]) => st === 'war')
-        .map(([fid]) => getFactionDef(fid).name),
+      resources: nation.resources,
+      ownedProvs,
+      playerUnits,
+      hostileUnits,
       unlockedTechs: nation.tech.unlocked,
     };
   };
 
   const runTactical = async () => {
-    if (!tacticalPrompt.trim()) return;
     setTacticalBusy(true);
     setTacticalErr('');
-    setTacticalOut('');
     try {
-      const res = await fetch('/api/ai/tactical', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: tacticalPrompt, context: buildTheaterSnapshot() }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Request failed');
-      setTacticalOut(data.text || 'No response returned.');
+      const res = await fastTacticalAdvice(tacticalPrompt, buildTheaterSnapshot());
+      setTacticalOut(res.text);
     } catch (err) {
-      setTacticalErr(err instanceof Error ? err.message : String(err));
+      setTacticalErr(err instanceof Error ? err.message : 'Unable to reach Gemini tactical server.');
     } finally {
       setTacticalBusy(false);
     }
   };
 
   const runStrategy = async () => {
-    if (!strategyPrompt.trim()) return;
     setStrategyBusy(true);
     setStrategyErr('');
-    setStrategyOut('');
-    setStrategyThoughts('');
     try {
-      const res = await fetch('/api/ai/strategy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: strategyPrompt, context: buildTheaterSnapshot() }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Request failed');
-      setStrategyOut(data.text || 'No analysis returned.');
-      setStrategyThoughts(data.thoughtSummary || '');
+      const res = await deepStrategyAdvice(buildTheaterSnapshot());
+      setStrategyOut(res.text);
     } catch (err) {
-      setStrategyErr(err instanceof Error ? err.message : String(err));
+      setStrategyErr(err instanceof Error ? err.message : 'Deep Research agent error.');
     } finally {
       setStrategyBusy(false);
     }
   };
 
-  const runSemanticSearch = async () => {
-    if (!searchQuery.trim()) return;
+  const runSearch = async () => {
     setSearchBusy(true);
     setSearchErr('');
-    setSearchResults([]);
     try {
-      const res = await fetch('/api/ai/embed-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: searchQuery,
-          documents: INTEL_CORPUS.map((d) => ({ id: d.id, title: d.title, text: d.text })),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Search failed');
-      setSearchResults(data.results || []);
+      const subset = intelCorpus.slice(0, 24);
+      const res = await semanticIntelSearch(searchQuery, subset);
+      const scored = res.results
+        .map((r) => {
+          const entry = subset.find((d) => d.id === r.id);
+          return entry ? { entry, score: r.score } : null;
+        })
+        .filter((x): x is { entry: IntelCorpusEntry; score: number } => Boolean(x));
+      setSearchResults(scored);
     } catch (err) {
-      setSearchErr(err instanceof Error ? err.message : String(err));
+      setSearchErr(err instanceof Error ? err.message : 'Embedding search failed.');
     } finally {
       setSearchBusy(false);
     }
   };
 
-  const runDeepResearch = async () => {
-    if (!researchTopic.trim()) return;
-    if (pollRef.current) window.clearInterval(pollRef.current);
+  const runResearchBrief = async () => {
     setResearchBusy(true);
     setResearchErr('');
-    setResearchOut('');
-    setResearchCitations([]);
-    setResearchStatus('Launching autonomous research agent...');
     try {
-      const res = await fetch('/api/ai/research/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic: researchTopic }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not start deep research');
-      const id = data.interactionId;
-      setResearchStatus(`Researching (${id.slice(0, 8)})...`);
-      pollRef.current = window.setInterval(async () => {
-        try {
-          const poll = await fetch(`/api/ai/research/${encodeURIComponent(id)}`);
-          const pData = await poll.json();
-          if (!poll.ok) throw new Error(pData.error || 'Polling error');
-          if (pData.thoughtSummary) setResearchStatus(pData.thoughtSummary.slice(0, 140));
-          if (pData.status === 'completed') {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            setResearchOut(pData.text || 'Completed.');
-            setResearchCitations(pData.citations || []);
-            setResearchStatus('Completed');
-            setResearchBusy(false);
-          } else if (pData.status === 'failed') {
-            if (pollRef.current) window.clearInterval(pollRef.current);
-            setResearchErr(pData.error || 'Research task failed.');
-            setResearchBusy(false);
-          }
-        } catch (err) {
-          if (pollRef.current) window.clearInterval(pollRef.current);
-          setResearchErr(err instanceof Error ? err.message : String(err));
-          setResearchBusy(false);
-        }
-      }, 6000);
+      const res = await fetchLiveGlobalBriefing(researchQuery);
+      setResearchOut(res.text);
     } catch (err) {
-      setResearchErr(err instanceof Error ? err.message : String(err));
+      setResearchErr(err instanceof Error ? err.message : 'Deep Research briefing failed.');
+    } finally {
       setResearchBusy(false);
     }
   };
 
-  const startRecon = async () => {
-    setGenieStatus('connecting');
-    setGenieErr('');
+  const runGenie = async () => {
+    setGenieBusy(true);
     try {
-      const res = await fetch('/api/ai/genie-session', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not launch Genie 4 session.');
-      if (!videoRef.current) throw new Error('Video surface unavailable.');
-      const prov = gameState.selectedProvinceId ? PROVINCE_MAP[gameState.selectedProvinceId] : null;
-      const worldPrompt = `First-person aerial reconnaissance drone flying steadily forward over ${prov?.name ?? 'New Delhi and the Northern Theater'} modern combined-arms theater with armored columns, rugged mountains, distant smoke plumes, overcast daylight, wind rushing and distant propeller propulsion, no music, no camera cuts.`;
-      const handle = await startGenieWorld(
-        videoRef.current,
-        data.interactionId,
-        data.authToken,
-        worldPrompt,
-        (msg) => {
-          setGenieErr(msg);
-          setGenieStatus('error');
-        },
-        () => setGenieStatus('idle')
-      );
-      genieRef.current = handle;
-      setGenieStatus('live');
+      const res = await requestGenieSession();
+      setGenieInfo({
+        sessionId: res.interactionId,
+        status: res.status,
+        message: `Field recon channel active (${res.interactionId}) for: "${geniePrompt}"`,
+      });
     } catch (err) {
-      setGenieErr(err instanceof Error ? err.message : String(err));
-      setGenieStatus('error');
+      setGenieInfo({
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Failed to initialize Genie session.',
+      });
+    } finally {
+      setGenieBusy(false);
     }
   };
 
-  const stopRecon = async () => {
-    if (genieRef.current) {
-      await genieRef.current.stop();
-      genieRef.current = null;
-    }
-    setGenieStatus('idle');
+  const titleByDrawer: Record<string, string> = {
+    news: 'World Herald & Standings',
+    diplomacy: 'Foreign Ministry & Treaties',
+    coalition: 'Coalition Command',
+    alerts: 'Theater Alerts & Morale Watch',
+    officers: 'Special Military Officers',
+    intel: 'Strategic AI Command',
   };
 
   return (
     <aside
-      aria-label={
-        activeDrawer === 'news'
-          ? 'Global News and Rankings'
-          : activeDrawer === 'research'
-            ? 'Research Tree'
-            : activeDrawer === 'diplomacy'
-              ? 'Diplomacy'
-              : activeDrawer === 'officers'
-                ? 'Special Officers'
-                : 'Intelligence and AI Command'
-      }
-      className="pointer-events-auto fixed right-2.5 top-16 bottom-14 z-30 flex w-[calc(100vw-20px)] max-w-[400px] flex-col overflow-hidden rounded-lg border border-sky-200/30 shadow-2xl"
-      style={{ backgroundColor: 'rgba(11, 24, 36, 0.96)' }}
+      aria-label={titleByDrawer[activeDrawer] ?? 'Command Drawer'}
+      className="fixed left-4 top-36 bottom-14 z-20 flex w-[380px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white/95 text-slate-900 shadow-2xl"
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-700/80 px-4 py-3">
+      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-4 py-3">
         <div className="flex items-center gap-2">
-          {activeDrawer === 'news' && <Newspaper className="h-4 w-4 text-amber-300" />}
-          {activeDrawer === 'research' && <FlaskConical className="h-4 w-4 text-sky-400" />}
-          {activeDrawer === 'diplomacy' && <Handshake className="h-4 w-4 text-amber-400" />}
-          {activeDrawer === 'officers' && <Award className="h-4 w-4 text-amber-300" />}
-          {activeDrawer === 'intel' && <Brain className="h-4 w-4 text-emerald-400" />}
-          <h2 className="font-display text-lg font-bold tracking-wide text-white">
-            {activeDrawer === 'news'
-              ? 'Theater Wire & Rankings'
-              : activeDrawer === 'research'
-                ? 'Military Research'
-                : activeDrawer === 'diplomacy'
-                  ? 'Foreign Diplomacy'
-                  : activeDrawer === 'officers'
-                    ? 'Special Officer Corps'
-                    : 'Intel & Command AI'}
+          {activeDrawer === 'news' && <Newspaper className="h-4 w-4 text-blue-600" />}
+          {activeDrawer === 'diplomacy' && <Handshake className="h-4 w-4 text-blue-600" />}
+          {activeDrawer === 'coalition' && <Shield className="h-4 w-4 text-emerald-600" />}
+          {activeDrawer === 'alerts' && <AlertTriangle className="h-4 w-4 text-amber-600" />}
+          {activeDrawer === 'officers' && <Medal className="h-4 w-4 text-amber-600" />}
+          {activeDrawer === 'intel' && <Cpu className="h-4 w-4 text-blue-600" />}
+          <h2 className="text-sm font-bold text-slate-900">
+            {titleByDrawer[activeDrawer] ?? 'Command'}
           </h2>
         </div>
         <button
           type="button"
-          aria-label="Close drawer"
           onClick={onClose}
-          className="rounded p-1 text-slate-400 hover:bg-slate-700/60 hover:text-white cursor-pointer"
+          aria-label="Close drawer"
+          className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 cursor-pointer"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto theater-scroll p-4 text-xs">
-        {/* GLOBAL NEWS & RANKINGS DRAWER */}
+      {/* Content */}
+      <div className="flex-1 overflow-y-auto p-4 text-xs">
+        {/* NEWS & STANDINGS */}
         {activeDrawer === 'news' && (
           <div className="space-y-4">
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="font-display text-sm font-bold tracking-wide text-white">
-                  Global Power Standings
-                </h3>
-                <span className="font-mono-nums text-[10px] text-slate-400">
-                  Target {gameState.vpTarget} VP
-                </span>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Global VP Standings (Solo Target {gameState.vpTarget} VP)
               </div>
-              <div className="overflow-hidden rounded-md border border-slate-700/80 bg-slate-900/55">
-                <table className="w-full text-left text-[11px] tabular-nums">
-                  <thead className="border-b border-slate-700/80 text-[10px] text-slate-400">
-                    <tr>
-                      <th className="px-2.5 py-1.5 font-medium">Nation</th>
-                      <th className="px-2 py-1.5 font-medium text-right">VP</th>
-                      <th className="px-2 py-1.5 font-medium text-right">City</th>
-                      <th className="px-2 py-1.5 font-medium text-right">Unit</th>
-                      <th className="px-2 py-1.5 font-medium text-right">K/L</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80">
-                    {getGlobalRankings(gameState).map((row, idx) => {
-                      const fDef = getFactionDef(row.factionId);
-                      const isPlayer = row.factionId === gameState.playerFaction;
-                      return (
-                        <tr
-                          key={row.factionId}
-                          className={isPlayer ? 'bg-sky-950/35' : ''}
-                        >
-                          <td className="px-2.5 py-1.5">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono-nums text-[10px] text-slate-500">
-                                {idx + 1}
-                              </span>
-                              <span
-                                className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
-                                style={{ backgroundColor: fDef.color }}
-                              />
-                              {gameState.gameMode === 'spectator' && onSpectateFaction ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onSpectateFaction(row.factionId)}
-                                  title={`Spectate ${fDef.name}`}
-                                  className={`font-semibold truncate max-w-[92px] text-left cursor-pointer hover:text-amber-300 ${
-                                    isPlayer ? 'text-amber-200 underline decoration-amber-400/60' : 'text-white'
-                                  }`}
-                                >
-                                  {fDef.shortName}
-                                </button>
-                              ) : (
-                                <span className="font-semibold text-white truncate max-w-[118px]">
-                                  {fDef.shortName}
-                                </span>
-                              )}
-                              {gameState.gameMode === 'spectator' && row.botId ? (
-                                onChangeBotAssignment ? (
-                                  <select
-                                    aria-label={`AI bot for ${fDef.name}`}
-                                    value={row.botId}
-                                    onChange={(e) => {
-                                      onChangeBotAssignment(row.factionId, e.target.value as BotStrategyId);
-                                      e.currentTarget.blur();
-                                    }}
-                                    className="rounded border border-slate-600/80 bg-slate-900 px-1 py-0.5 font-mono-nums text-[9px] uppercase text-sky-300 outline-none focus:border-amber-400 cursor-pointer"
-                                  >
-                                    <optgroup label="MAHARGHYA">
-                                      {BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('MAHARGHYA')).map((b) => (
-                                        <option key={b.id} value={b.id} className="bg-slate-900 text-white">
-                                          {b.name.replace(/\s*\(MAHARGHYA\)/, '').toUpperCase()}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="KULDEEP">
-                                      {BOT_STRATEGY_LIST.filter((b) => b.sourceLabel.includes('KULDEEP')).map((b) => (
-                                        <option key={b.id} value={b.id} className="bg-slate-900 text-white">
-                                          {b.name.replace(/\s*\(KULDEEP\)/, '').toUpperCase()}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="Built-in">
-                                      {BOT_STRATEGY_LIST.filter(
-                                        (b) => !b.sourceLabel.includes('MAHARGHYA') && !b.sourceLabel.includes('KULDEEP')
-                                      ).map((b) => (
-                                        <option key={b.id} value={b.id} className="bg-slate-900 text-white">
-                                          {b.id.toUpperCase()}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  </select>
-                                ) : (
-                                  <span className="font-mono-nums text-[9px] uppercase text-sky-300">
-                                    {row.botId}
-                                  </span>
-                                )
-                              ) : !isPlayer ? (
-                                <span
-                                  className={`text-[9px] uppercase ${
-                                    row.statusVsPlayer === 'war'
-                                      ? 'text-red-400'
-                                      : row.statusVsPlayer === 'coalition'
-                                        ? 'text-emerald-400'
-                                        : 'text-slate-400'
-                                  }`}
-                                >
-                                  {row.statusVsPlayer}
-                                </span>
-                              ) : null}
-                            </div>
-                            {gameState.gameMode === 'spectator' && (() => {
-                              const plan = getBotCampaignPlan(gameState, row.factionId);
-                              if (!plan) return null;
-                              const jumpId = plan.targetProvinceId ?? plan.stagingProvinceId;
-                              const destName = jumpId ? (PROVINCE_MAP[jumpId]?.name ?? jumpId) : null;
-                              const stanceCls =
-                                plan.stance === 'defend'
-                                  ? 'text-red-300'
-                                  : plan.stance === 'flank' || plan.stance === 'siege'
-                                    ? 'text-amber-300'
-                                    : plan.stance === 'conquer' || plan.stance === 'blitz'
-                                      ? 'text-emerald-300'
-                                      : 'text-slate-400';
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={!jumpId}
-                                  onClick={() => {
-                                    if (jumpId) onFocusProvince(jumpId);
-                                  }}
-                                  title={plan.strategyNote}
-                                  className={`mt-0.5 block pl-4 text-left font-mono-nums text-[9px] uppercase tracking-wide ${stanceCls} ${
-                                    jumpId ? 'hover:underline cursor-pointer' : 'cursor-default'
-                                  }`}
-                                >
-                                  {plan.stance}
-                                  {destName ? ` · ${destName}` : ''}
-                                  {plan.pivotCount > 0 ? ` (P${plan.pivotCount})` : ''}
-                                </button>
-                              );
-                            })()}
-                          </td>
-                          <td className="px-2 py-1.5 text-right font-mono-nums font-bold text-amber-300">
-                            {row.vp}
-                          </td>
-                          <td className="px-2 py-1.5 text-right font-mono-nums text-slate-200">
-                            {row.provinces}
-                          </td>
-                          <td className="px-2 py-1.5 text-right font-mono-nums text-slate-200">
-                            {row.units}
-                          </td>
-                          <td className="px-2 py-1.5 text-right font-mono-nums text-slate-400">
-                            {row.destroyed}/{row.lost}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div>
-              <h3 className="mb-2 font-display text-sm font-bold tracking-wide text-white">
-                Theater Dispatches
-              </h3>
-              <div className="space-y-1.5">
-                {gameState.events.length === 0 ? (
-                  <p className="text-[11px] text-slate-400">No dispatches logged yet.</p>
-                ) : (
-                  gameState.events.map((ev) => (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      disabled={!ev.provinceId}
-                      onClick={() => {
-                        if (ev.provinceId) onFocusProvince(ev.provinceId);
-                      }}
-                      className={`w-full rounded border px-2.5 py-2 text-left text-[11px] leading-snug transition-colors ${
-                        ev.tone === 'alert' || ev.tone === 'combat'
-                          ? 'border-red-500/35 bg-red-950/20 text-slate-100'
-                          : ev.tone === 'capture'
-                            ? 'border-amber-400/35 bg-amber-950/20 text-slate-100'
-                            : ev.tone === 'diplomacy'
-                              ? 'border-sky-400/35 bg-sky-950/20 text-slate-100'
-                              : ev.tone === 'tech'
-                                ? 'border-emerald-400/35 bg-emerald-950/20 text-slate-100'
-                                : 'border-slate-700/70 bg-slate-900/55 text-slate-200'
-                      } ${ev.provinceId ? 'hover:border-sky-300 cursor-pointer' : 'cursor-default'}`}
-                    >
-                      <span className="font-mono-nums mr-1.5 text-[10px] text-sky-300">
-                        D{ev.day} {String(ev.hour).padStart(2, '0')}h
-                      </span>
-                      <span>{ev.text}</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* RESEARCH DRAWER */}
-        {activeDrawer === 'research' && (
-          <div className="space-y-3">
-            {nation.tech.activeId && (
-              <div className="rounded-md border border-sky-400/40 bg-sky-950/40 p-3">
-                <div className="flex items-center justify-between font-semibold text-sky-200">
-                  <span>{TECH_NODES.find((t) => t.id === nation.tech.activeId)?.name}</span>
-                  <span className="font-mono-nums">{formatDuration(nation.tech.remainingSec)}</span>
-                </div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-slate-800">
+              {rankings.map((row, idx) => {
+                const fDef = getFactionDef(row.factionId);
+                const bot = row.botId ? getBotStrategy(row.botId) : null;
+                return (
                   <div
-                    className="h-full bg-sky-400"
-                    style={{
-                      width: `${Math.min(100, Math.round((1 - nation.tech.remainingSec / Math.max(1, nation.tech.totalSec)) * 100))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {TECH_NODES.map((node) => {
-              const unlocked = nation.tech.unlocked.includes(node.id);
-              const isActive = nation.tech.activeId === node.id;
-              const prereqMet = !node.requires || nation.tech.unlocked.includes(node.requires);
-              const affordable =
-                nation.resources.funds >= node.costFunds && nation.resources.rare >= node.costRare;
-              const canStart = !unlocked && !nation.tech.activeId && prereqMet && affordable;
-
-              return (
-                <div
-                  key={node.id}
-                  className={`rounded-md border p-3 ${
-                    unlocked
-                      ? 'border-emerald-500/40 bg-emerald-950/25'
-                      : isActive
-                        ? 'border-sky-400/60 bg-sky-950/25'
-                        : 'border-slate-700/70 bg-slate-900/50'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-semibold text-white">{node.name}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">
-                        {node.branch.toUpperCase()} · Tier {node.tier}
+                    key={row.factionId}
+                    className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
+                      row.factionId === gameState.playerFaction
+                        ? 'border-blue-400 bg-blue-50/70'
+                        : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono-nums text-[11px] font-bold text-slate-400">
+                        #{idx + 1}
+                      </span>
+                      <NationFlag factionId={row.factionId} size="xs" />
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-slate-900">
+                          {fDef.name}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {row.provinces} provs · {row.units} armies
+                          {bot ? ` · ${bot.name}` : ''}
+                        </div>
                       </div>
                     </div>
-                    <span className="font-mono-nums text-[11px] text-emerald-300">
-                      {unlocked ? 'Done' : `$${node.costFunds} · ${node.costRare}R`}
-                    </span>
+                    <div className="text-right font-mono-nums">
+                      <div className="font-bold text-slate-900">{row.vp} VP</div>
+                      <div className="text-[10px] text-slate-500">{row.techs} techs</div>
+                    </div>
                   </div>
-                  <p className="mt-1.5 text-[11px] text-slate-300">{node.description}</p>
-                  {!unlocked && !isActive && (
-                    <button
-                      type="button"
-                      disabled={!canStart}
-                      onClick={() => onStartResearch(node.id)}
-                      className={`mt-2 w-full rounded px-3 py-1.5 text-[11px] font-semibold ${
-                        canStart
-                          ? 'bg-sky-500 text-slate-950 hover:bg-sky-400 cursor-pointer'
-                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      {!prereqMet
-                        ? `Requires ${TECH_NODES.find((t) => t.id === node.requires)?.name}`
-                        : nation.tech.activeId
-                          ? 'Research Slot Busy'
-                          : affordable
-                            ? `Start Research (${formatDuration(node.researchSec)})`
-                            : 'Insufficient Funds or Rare'}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+
+            <div className="space-y-1.5 border-t border-slate-200 pt-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Recent Dispatches
+              </div>
+              {gameState.events.map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  onClick={() => ev.provinceId && onFocusProvince(ev.provinceId)}
+                  className="flex w-full items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-left hover:border-blue-300 cursor-pointer"
+                >
+                  <span className="mt-0.5 shrink-0 font-mono-nums text-[10px] font-bold text-slate-400">
+                    D{ev.day} {String(ev.hour).padStart(2, '0')}h
+                  </span>
+                  <span className="text-slate-700 leading-snug">{ev.text}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        {/* DIPLOMACY DRAWER */}
+        {/* DIPLOMACY */}
         {activeDrawer === 'diplomacy' && (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {PLAYABLE_FACTIONS.filter((fid) => fid !== gameState.playerFaction).map((fid) => {
               const fDef = getFactionDef(fid);
               const status = nation.diplomacy[fid];
@@ -649,86 +361,271 @@ export function CommandDrawers({
               return (
                 <div
                   key={fid}
-                  className="rounded-md border border-slate-700/80 bg-slate-900/55 p-3 space-y-2"
+                  className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 shadow-2xs"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <span
-                        className="inline-block h-3 w-3 rounded-sm border border-white/50"
-                        style={{ backgroundColor: fDef.color }}
-                      />
+                      <NationFlag factionId={fid} size="sm" />
                       <div>
-                        <div className="font-semibold text-white">{fDef.name}</div>
-                        <div className="font-mono-nums text-[10px] text-slate-400">
+                        <div className="font-bold text-slate-900">{fDef.name}</div>
+                        <div className="font-mono-nums text-[10px] text-slate-500">
                           {vp} VP · Relations {rel > 0 ? `+${rel}` : rel}
                         </div>
                       </div>
                     </div>
                     <span
-                      className={`text-[11px] font-bold uppercase ${
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
                         status === 'war'
-                          ? 'text-red-400'
+                          ? 'bg-red-100 text-red-700'
                           : status === 'coalition'
-                            ? 'text-emerald-400'
-                            : 'text-sky-300'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : status === 'pact'
+                              ? 'bg-blue-100 text-blue-700'
+                              : 'bg-slate-100 text-slate-700'
                       }`}
                     >
                       {status}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {status !== 'war' && (
+                  {!readOnly && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {status !== 'war' && (
+                        <button
+                          type="button"
+                          onClick={() => onSetDiplomacy(fid, 'war')}
+                          className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer"
+                        >
+                          Declare War
+                        </button>
+                      )}
+                      {status === 'war' && (
+                        <button
+                          type="button"
+                          onClick={() => onSetDiplomacy(fid, 'peace')}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Ceasefire ($220)
+                        </button>
+                      )}
+                      {status === 'peace' && (
+                        <button
+                          type="button"
+                          onClick={() => onSetDiplomacy(fid, 'pact')}
+                          className="rounded-lg border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer"
+                        >
+                          Sign Pact
+                        </button>
+                      )}
+                      {(status === 'peace' || status === 'pact') && (
+                        <button
+                          type="button"
+                          onClick={() => onSetDiplomacy(fid, 'coalition')}
+                          className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          Coalition
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onSetDiplomacy(fid, 'war')}
-                        className="rounded bg-red-600/85 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-500 cursor-pointer"
+                        onClick={() => onSendTribute(fid)}
+                        className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                       >
-                        Declare War
+                        Aid ($260)
                       </button>
-                    )}
-                    {status === 'war' && (
-                      <button
-                        type="button"
-                        onClick={() => onSetDiplomacy(fid, 'peace')}
-                        className="rounded border border-slate-500 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-100 hover:border-sky-400 cursor-pointer"
-                      >
-                        Ceasefire ($100)
-                      </button>
-                    )}
-                    {status === 'peace' && (
-                      <button
-                        type="button"
-                        onClick={() => onSetDiplomacy(fid, 'pact')}
-                        className="rounded border border-sky-400/50 bg-sky-950/60 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-900/60 cursor-pointer"
-                      >
-                        Sign Pact
-                      </button>
-                    )}
-                    {(status === 'peace' || status === 'pact') && (
-                      <button
-                        type="button"
-                        onClick={() => onSetDiplomacy(fid, 'coalition')}
-                        className="rounded border border-emerald-400/50 bg-emerald-950/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/60 cursor-pointer"
-                      >
-                        Coalition
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onSendTribute(fid)}
-                      className="rounded border border-amber-400/40 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:border-amber-300 cursor-pointer"
-                    >
-                      Aid ($120)
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
 
-        {/* SPECIAL OFFICERS DRAWER */}
+        {/* COALITION */}
+        {activeDrawer === 'coalition' && (() => {
+          const coalitionTarget = Math.round(gameState.vpTarget * 1.45);
+          const sharedVp = getCoalitionVictoryPoints(gameState, gameState.playerFaction);
+          const members = PLAYABLE_FACTIONS.filter(
+            (fid) => fid === gameState.playerFaction || nation.diplomacy[fid] === 'coalition'
+          );
+          const candidates = PLAYABLE_FACTIONS.filter(
+            (fid) => fid !== gameState.playerFaction && nation.diplomacy[fid] !== 'coalition'
+          );
+
+          return (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-950">Joint Coalition Victory</span>
+                  <span className="font-mono-nums font-bold text-emerald-800">
+                    {sharedVp} / {coalitionTarget} VP
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-emerald-200">
+                  <div
+                    className="h-full bg-emerald-600"
+                    style={{ width: `${Math.min(100, Math.round((sharedVp / coalitionTarget) * 100))}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-emerald-900">
+                  Coalition partners share combined VP toward victory, open supply corridors, and allied radar visibility.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <Users className="h-3.5 w-3.5" /> Active Partners ({members.length})
+                </div>
+                {members.map((fid) => (
+                  <div
+                    key={fid}
+                    className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2"
+                  >
+                    <div className="flex items-center gap-2">
+                      <NationFlag factionId={fid} size="sm" />
+                      <span className="font-semibold text-slate-900">
+                        {getFactionDef(fid).name}
+                      </span>
+                    </div>
+                    <span className="font-mono-nums font-bold text-emerald-700">
+                      {getVictoryPoints(gameState, fid)} VP
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {!readOnly && (
+                <div className="space-y-1.5 border-t border-slate-200 pt-3">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Invite Nations (+20 Relations Required)
+                  </div>
+                  {candidates.map((fid) => {
+                    const rel = nation.relations[fid] ?? 0;
+                    const eligible = rel >= 20;
+                    return (
+                      <div
+                        key={fid}
+                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <NationFlag factionId={fid} size="xs" />
+                          <div>
+                            <div className="font-semibold text-slate-800">
+                              {getFactionDef(fid).shortName}
+                            </div>
+                            <div className="font-mono-nums text-[10px] text-slate-500">
+                              Rel {rel >= 0 ? `+${rel}` : rel}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {!eligible && (
+                            <button
+                              type="button"
+                              onClick={() => onSendTribute(fid)}
+                              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Aid ($260)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!eligible}
+                            onClick={() => onSetDiplomacy(fid, 'coalition')}
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
+                          >
+                            Invite
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* ALERTS & INSURGENCY MONITOR */}
+        {activeDrawer === 'alerts' && (() => {
+          const lowMoraleProvs = PROVINCE_DEFS.filter((p) => {
+            const st = gameState.provinces[p.id];
+            return (
+              !p.isSea &&
+              st?.owner === gameState.playerFaction &&
+              st.hp < INSURGENCY_MORALE_THRESHOLD + 8
+            );
+          });
+          const urgentEvents = gameState.events.filter(
+            (e) => e.tone === 'alert' || e.tone === 'combat' || e.tone === 'capture'
+          );
+
+          return (
+            <div className="space-y-4">
+              {lowMoraleProvs.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-red-600">
+                    Low Morale / Insurgency Watch
+                  </div>
+                  {lowMoraleProvs.map((p) => {
+                    const st = gameState.provinces[p.id];
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => onFocusProvince(p.id)}
+                        className="flex w-full items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-left hover:border-red-400 cursor-pointer"
+                      >
+                        <span className="font-semibold text-red-900">{p.name}</span>
+                        <span className="font-mono-nums font-bold text-red-700">
+                          {Math.round(st.hp)}% morale
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Combat & Strategic Alerts ({urgentEvents.length})
+                </div>
+                {urgentEvents.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-slate-400">
+                    No active flashpoint alerts.
+                  </div>
+                ) : (
+                  urgentEvents.map((ev) => (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      onClick={() => ev.provinceId && onFocusProvince(ev.provinceId)}
+                      className="flex w-full items-start gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left hover:border-blue-300 cursor-pointer"
+                    >
+                      <span
+                        className={`mt-1 h-2 w-2 rounded-full shrink-0 ${
+                          ev.tone === 'alert'
+                            ? 'bg-red-500'
+                            : ev.tone === 'combat'
+                              ? 'bg-amber-500'
+                              : 'bg-emerald-500'
+                        }`}
+                      />
+                      <div>
+                        <div className="font-mono-nums text-[10px] font-bold text-slate-400">
+                          Day {ev.day} · {String(ev.hour).padStart(2, '0')}:00
+                        </div>
+                        <div className="text-slate-800">{ev.text}</div>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* SPECIAL OFFICERS */}
         {activeDrawer === 'officers' && (() => {
           const ownedProvs = PROVINCE_DEFS.filter(
             (p) => !p.isSea && gameState.provinces[p.id]?.owner === gameState.playerFaction
@@ -745,18 +642,18 @@ export function CommandDrawers({
 
           return (
             <div className="space-y-3">
-              <div className="rounded-md border border-slate-700/80 bg-slate-900/60 p-2.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <label
                   htmlFor="officer-sector"
-                  className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+                  className="mb-1 block text-[10px] font-bold uppercase tracking-wider text-slate-500"
                 >
-                  Target Assignment Sector
+                  Assignment Sector
                 </label>
                 <select
                   id="officer-sector"
                   value={effectiveProv}
                   onChange={(e) => setOfficerTargetProv(e.target.value)}
-                  className="w-full rounded border border-slate-600 bg-slate-950 px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-400"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
                 >
                   {ownedProvs.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -764,8 +661,8 @@ export function CommandDrawers({
                     </option>
                   ))}
                 </select>
-                <p className="mt-1 text-[10px] text-slate-400">
-                  Each fictional officer grants one sector bonus and levels up (1–{OFFICER_MAX_LEVEL}) through combat and service.
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Officers grant a sector bonus and level up (Lv.1–{OFFICER_MAX_LEVEL}) in combat.
                 </p>
               </div>
 
@@ -773,7 +670,7 @@ export function CommandDrawers({
                 const hired = (gameState.officers ?? []).find((o) => o.id === oDef.id);
                 const ownedByMe = hired && hired.owner === gameState.playerFaction;
                 const affordable =
-                  nation.resources.funds >= oDef.costFunds && nation.resources.rare >= oDef.costRare;
+                  nation.resources.money >= oDef.costMoney && nation.resources.rare >= oDef.costRare;
                 const nextXp = hired ? getOfficerXpForNextLevel(hired.level) : 100;
                 const xpPct =
                   hired && hired.level < OFFICER_MAX_LEVEL
@@ -783,52 +680,52 @@ export function CommandDrawers({
                 return (
                   <div
                     key={oDef.id}
-                    className={`rounded-md border p-3 space-y-1.5 ${
+                    className={`rounded-xl border p-3 space-y-1.5 ${
                       ownedByMe
-                        ? 'border-amber-400/45 bg-amber-950/20'
-                        : 'border-slate-700/75 bg-slate-900/55'
+                        ? 'border-blue-300 bg-blue-50/50'
+                        : 'border-slate-200 bg-white'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-semibold text-white">
+                        <div className="font-bold text-slate-900">
                           {oDef.callsign}{' '}
-                          <span className="font-normal text-slate-400">· {oDef.name}</span>
+                          <span className="font-normal text-slate-500">· {oDef.name}</span>
                         </div>
-                        <div className="text-[10px] uppercase tracking-wider text-sky-300">
-                          {oDef.bonusKind} bonus · +{Math.round(oDef.bonusPerLevel * 100)}% / lvl
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                          {oDef.bonusKind} +{Math.round(oDef.bonusPerLevel * 100)}% / lvl
                         </div>
                       </div>
                       {ownedByMe ? (
-                        <span className="rounded bg-amber-400/20 px-1.5 py-0.5 font-mono-nums text-[10px] font-bold text-amber-300">
+                        <span className="rounded-md bg-blue-600 px-1.5 py-0.5 font-mono-nums text-[10px] font-bold text-white">
                           Lv.{hired.level}
                         </span>
                       ) : (
-                        <span className="font-mono-nums text-[10px] text-emerald-300">
-                          ${oDef.costFunds} · {oDef.costRare}R
+                        <span className="font-mono-nums text-[10px] font-bold text-emerald-700">
+                          ${oDef.costMoney} · {oDef.costRare}R
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-300">{oDef.description}</p>
+                    <p className="text-[11px] text-slate-600">{oDef.description}</p>
 
                     {ownedByMe ? (
                       <div className="space-y-1.5 pt-1">
-                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <div className="flex items-center justify-between text-[10px] text-slate-500">
                           <span>
-                            Stationed: {PROVINCE_MAP[hired.provinceId]?.name ?? hired.provinceId}
+                            Sector: {PROVINCE_MAP[hired.provinceId]?.name ?? hired.provinceId}
                           </span>
-                          <span className="font-mono-nums text-emerald-300">
+                          <span className="font-mono-nums font-bold text-emerald-700">
                             +{Math.round(getOfficerBonusValue(hired) * 100)}% active
                           </span>
                         </div>
-                        <div className="h-1 w-full overflow-hidden rounded bg-slate-800">
-                          <div className="h-full bg-amber-400" style={{ width: `${xpPct}%` }} />
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                          <div className="h-full bg-blue-600" style={{ width: `${xpPct}%` }} />
                         </div>
                         <button
                           type="button"
-                          disabled={!effectiveProv || hired.provinceId === effectiveProv}
+                          disabled={readOnly || !effectiveProv || hired.provinceId === effectiveProv}
                           onClick={() => onAssignOfficer(oDef.id, effectiveProv)}
-                          className="w-full rounded border border-amber-400/45 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-950/50 disabled:opacity-45 cursor-pointer"
+                          className="w-full rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-45 cursor-pointer"
                         >
                           {hired.provinceId === effectiveProv
                             ? 'Stationed Here'
@@ -836,27 +733,25 @@ export function CommandDrawers({
                         </button>
                       </div>
                     ) : hired ? (
-                      <div className="pt-1 text-[10px] text-slate-400">
+                      <div className="pt-1 text-[10px] text-slate-500">
                         Serving with {getFactionDef(hired.owner).name}
                       </div>
                     ) : (
                       <button
                         type="button"
-                        disabled={
-                          gameState.gameMode === 'spectator' || !effectiveProv || !affordable
-                        }
+                        disabled={readOnly || !effectiveProv || !affordable}
                         onClick={() => onRecruitOfficer(oDef.id, effectiveProv)}
-                        className={`mt-1 w-full rounded px-3 py-1.5 text-[11px] font-semibold ${
-                          gameState.gameMode !== 'spectator' && effectiveProv && affordable
-                            ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer'
-                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                        className={`mt-1 w-full rounded-lg px-3 py-1.5 text-[11px] font-semibold ${
+                          !readOnly && effectiveProv && affordable
+                            ? 'bg-blue-600 text-white hover:bg-blue-700 cursor-pointer'
+                            : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                         }`}
                       >
-                        {gameState.gameMode === 'spectator'
+                        {readOnly
                           ? 'Spectator Mode (Read-Only)'
                           : affordable
                             ? `Commission to ${PROVINCE_MAP[effectiveProv]?.name ?? 'Sector'}`
-                            : 'Insufficient Funds or Rare'}
+                            : 'Insufficient Money or Rare'}
                       </button>
                     )}
                   </div>
@@ -869,8 +764,7 @@ export function CommandDrawers({
         {/* INTEL & AI COMMAND CENTER */}
         {activeDrawer === 'intel' && (
           <div className="space-y-3">
-            {/* Sub-tabs */}
-            <div className="grid grid-cols-5 gap-1 rounded-md bg-slate-900/90 p-1">
+            <div className="grid grid-cols-5 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1">
               {(
                 [
                   { id: 'tactical', label: 'Fast', icon: Zap },
@@ -884,10 +778,10 @@ export function CommandDrawers({
                   key={id}
                   type="button"
                   onClick={() => setIntelTab(id)}
-                  className={`flex flex-col items-center gap-0.5 rounded py-1.5 text-[10px] font-semibold cursor-pointer ${
+                  className={`flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
                     intelTab === id
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-300 hover:bg-slate-800'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-white'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -901,46 +795,35 @@ export function CommandDrawers({
                 {gameState.gameMode === 'spectator' && (() => {
                   const leaderBotId = nation.botId ?? 'standard';
                   const leaderBot = getBotStrategy(leaderBotId);
-                  const leaderDef = getFactionDef(gameState.playerFaction);
                   const plan = getBotCampaignPlan(gameState, gameState.playerFaction);
                   const targetName = plan?.targetProvinceId
-                    ? (PROVINCE_MAP[plan.targetProvinceId]?.name ?? plan.targetProvinceId)
+                    ? PROVINCE_MAP[plan.targetProvinceId]?.name ?? plan.targetProvinceId
                     : null;
                   const stagingName = plan?.stagingProvinceId
-                    ? (PROVINCE_MAP[plan.stagingProvinceId]?.name ?? plan.stagingProvinceId)
+                    ? PROVINCE_MAP[plan.stagingProvinceId]?.name ?? plan.stagingProvinceId
                     : null;
-                  const stanceColor =
-                    plan?.stance === 'defend'
-                      ? 'bg-red-500/20 text-red-300 border-red-400/40'
-                      : plan?.stance === 'flank' || plan?.stance === 'siege'
-                        ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
-                        : plan?.stance === 'conquer' || plan?.stance === 'blitz'
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                          : 'bg-slate-700/50 text-slate-200 border-slate-500/40';
                   return (
                     <div
                       aria-label="Active bot leader strategy"
-                      className="rounded-md border border-sky-400/35 bg-slate-900/80 p-3 space-y-2"
+                      className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
                             Active Bot Leader
                           </div>
-                          <div className="truncate font-display text-sm font-bold tracking-wide text-white">
-                            {leaderBot.name.replace(/\s*\((MAHARGHYA|KULDEEP)\)/, '')} · {leaderDef.name}
+                          <div className="truncate text-sm font-bold text-slate-900">
+                            {leaderBot.name} · {playerDef.name}
                           </div>
                         </div>
-                        <span
-                          className={`shrink-0 rounded border px-1.5 py-0.5 font-mono-nums text-[9px] font-bold uppercase tracking-wider ${stanceColor}`}
-                        >
+                        <span className="shrink-0 rounded-md bg-white px-2 py-0.5 font-mono-nums text-[10px] font-bold uppercase text-blue-700 border border-blue-200">
                           {plan ? plan.stance : 'init'}
                         </span>
                       </div>
-                      <p className="text-[11px] leading-snug text-slate-200">
+                      <p className="text-[11px] leading-snug text-slate-700">
                         {plan
                           ? plan.strategyNote
-                          : 'Awaiting first strategic assessment — advance simulation speed to observe campaign planning.'}
+                          : 'Awaiting first hourly strategic assessment.'}
                       </p>
                       {plan && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -948,7 +831,7 @@ export function CommandDrawers({
                             <button
                               type="button"
                               onClick={() => onFocusProvince(plan.targetProvinceId!)}
-                              className="rounded border border-emerald-400/40 bg-emerald-950/40 px-2 py-1 text-[10px] font-semibold text-emerald-200 hover:border-emerald-300 cursor-pointer"
+                              className="rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
                             >
                               Target: {targetName}
                             </button>
@@ -957,46 +840,43 @@ export function CommandDrawers({
                             <button
                               type="button"
                               onClick={() => onFocusProvince(plan.stagingProvinceId!)}
-                              className="rounded border border-sky-400/40 bg-sky-950/40 px-2 py-1 text-[10px] font-semibold text-sky-200 hover:border-sky-300 cursor-pointer"
+                              className="rounded-lg border border-blue-300 bg-white px-2 py-1 text-[10px] font-semibold text-blue-800 hover:bg-blue-50 cursor-pointer"
                             >
                               Stage: {stagingName}
                             </button>
-                          )}
-                          {plan.pivotCount > 0 && (
-                            <span className="font-mono-nums text-[10px] text-amber-300">
-                              {plan.pivotCount} pivot{plan.pivotCount === 1 ? '' : 's'}
-                            </span>
                           )}
                         </div>
                       )}
                     </div>
                   );
                 })()}
-                <p className="text-[11px] text-slate-300">
-                  Low-latency tactical orders powered by <span className="font-mono text-sky-300">gemini-3.5-flash-lite</span>.
-                </p>
+
                 <textarea
                   rows={2}
                   value={tacticalPrompt}
                   onChange={(e) => setTacticalPrompt(e.target.value)}
-                  className="w-full rounded border border-slate-600/70 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-sky-400"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-500"
                 />
                 <button
                   type="button"
                   disabled={tacticalBusy}
                   onClick={runTactical}
-                  className="flex w-full items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
                 >
-                  {tacticalBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  {tacticalBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
                   Ask Operations Officer
                 </button>
                 {tacticalErr && (
-                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
                     {tacticalErr}
                   </div>
                 )}
                 {tacticalOut && (
-                  <div className="whitespace-pre-wrap rounded border border-slate-700 bg-slate-900/70 p-3 text-[11px] leading-relaxed text-slate-100">
+                  <div className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-800">
                     {tacticalOut}
                   </div>
                 )}
@@ -1005,37 +885,29 @@ export function CommandDrawers({
 
             {intelTab === 'strategy' && (
               <div className="space-y-2.5">
-                <p className="text-[11px] text-slate-300">
-                  High-thinking multi-front war plan via <span className="font-mono text-sky-300">gemini-4-carbon</span> (requires paid key).
+                <p className="text-[11px] text-slate-600">
+                  Deep campaign theater evaluation covering economy, flanks, and technology paths.
                 </p>
-                <textarea
-                  rows={2}
-                  value={strategyPrompt}
-                  onChange={(e) => setStrategyPrompt(e.target.value)}
-                  className="w-full rounded border border-slate-600/70 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none focus:border-sky-400"
-                />
                 <button
                   type="button"
                   disabled={strategyBusy}
                   onClick={runStrategy}
-                  className="flex w-full items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
                 >
-                  {strategyBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Brain className="h-3.5 w-3.5" />}
-                  Generate War Room Plan
+                  {strategyBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Brain className="h-3.5 w-3.5" />
+                  )}
+                  Generate Theater War Plan
                 </button>
                 {strategyErr && (
-                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
                     {strategyErr}
                   </div>
                 )}
-                {strategyThoughts && (
-                  <details className="rounded border border-slate-700/80 bg-slate-900/50 p-2 text-[11px] text-slate-400">
-                    <summary className="cursor-pointer font-semibold text-slate-300">Reasoning Summary</summary>
-                    <p className="mt-1.5 whitespace-pre-wrap">{strategyThoughts}</p>
-                  </details>
-                )}
                 {strategyOut && (
-                  <div className="whitespace-pre-wrap rounded border border-slate-700 bg-slate-900/70 p-3 text-[11px] leading-relaxed text-slate-100">
+                  <div className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-800">
                     {strategyOut}
                   </div>
                 )}
@@ -1044,112 +916,76 @@ export function CommandDrawers({
 
             {intelTab === 'search' && (
               <div className="space-y-2.5">
-                <p className="text-[11px] text-slate-300">
-                  Semantic similarity matching across units, provinces, techs, and doctrines via{' '}
-                  <span className="font-mono text-sky-300">gemini-embedding-2</span>.
-                </p>
                 <div className="flex gap-1.5">
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') runSemanticSearch();
-                    }}
-                    placeholder="Search tactics, units, cities..."
-                    className="flex-1 rounded border border-slate-600/70 bg-slate-900 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                    placeholder="Search unit counters or doctrines..."
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500"
                   />
                   <button
                     type="button"
                     disabled={searchBusy}
-                    onClick={runSemanticSearch}
-                    className="rounded bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 cursor-pointer"
+                    onClick={runSearch}
+                    className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
                   >
-                    {searchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Match'}
+                    {searchBusy ? '...' : 'Match'}
                   </button>
                 </div>
                 {searchErr && (
-                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
                     {searchErr}
                   </div>
                 )}
                 <div className="space-y-1.5">
-                  {searchResults.map((r) => {
-                    const entry = INTEL_CORPUS.find((d) => d.id === r.id);
-                    if (!entry) return null;
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => {
-                          if (entry.kind === 'province') onFocusProvince(entry.refId);
-                        }}
-                        className="w-full rounded border border-slate-700/80 bg-slate-900/70 p-2.5 text-left hover:border-sky-400/60 cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-white">{entry.title}</span>
-                          <span className="font-mono-nums text-[10px] text-emerald-300">
-                            {(r.score * 100).toFixed(1)}%
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-sky-300">{entry.subtitle}</div>
-                        <div className="mt-1 text-[11px] text-slate-300">{entry.text}</div>
-                      </button>
-                    );
-                  })}
+                  {searchResults.map(({ entry, score }) => (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-900">{entry.title}</span>
+                        <span className="font-mono-nums text-[10px] font-bold text-blue-600">
+                          {Math.round(score * 100)}%
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-600">{entry.text}</p>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
 
             {intelTab === 'research' && (
               <div className="space-y-2.5">
-                <p className="text-[11px] text-slate-300">
-                  Autonomous web intelligence dossier via{' '}
-                  <span className="font-mono text-sky-300">deep-research-preview-04-2026</span> (requires paid key).
-                </p>
-                <input
-                  type="text"
-                  value={researchTopic}
-                  onChange={(e) => setResearchTopic(e.target.value)}
-                  className="w-full rounded border border-slate-600/70 bg-slate-900 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                <textarea
+                  rows={2}
+                  value={researchQuery}
+                  onChange={(e) => setResearchQuery(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-500"
                 />
                 <button
                   type="button"
                   disabled={researchBusy}
-                  onClick={runDeepResearch}
-                  className="flex w-full items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+                  onClick={runResearchBrief}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
                 >
-                  {researchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
-                  Start Deep Research
+                  {researchBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5" />
+                  )}
+                  Run Intelligence Brief
                 </button>
-                {researchStatus && <div className="text-[11px] text-sky-300">{researchStatus}</div>}
                 {researchErr && (
-                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
                     {researchErr}
                   </div>
                 )}
                 {researchOut && (
-                  <div className="space-y-2 rounded border border-slate-700 bg-slate-900/70 p-3 text-[11px] leading-relaxed text-slate-100">
-                    <div className="whitespace-pre-wrap">{researchOut}</div>
-                    {researchCitations.length > 0 && (
-                      <div className="border-t border-slate-700 pt-2">
-                        <div className="mb-1 font-semibold text-sky-300">Sources</div>
-                        <ul className="space-y-1">
-                          {researchCitations.map((c, idx) => (
-                            <li key={idx}>
-                              <a
-                                href={c.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-sky-400 underline hover:text-sky-300"
-                              >
-                                {c.title || c.url}
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
+                  <div className="whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-800">
+                    {researchOut}
                   </div>
                 )}
               </div>
@@ -1157,42 +993,35 @@ export function CommandDrawers({
 
             {intelTab === 'recon' && (
               <div className="space-y-2.5">
-                <p className="text-[11px] text-slate-300">
-                  Real-time interactive aerial recon feed powered by <span className="font-mono text-sky-300">models/genie-4</span> (requires paid key).
-                </p>
-                <div className="relative aspect-video w-full overflow-hidden rounded border border-slate-700 bg-slate-950">
-                  <video ref={videoRef} autoPlay playsInline className="h-full w-full object-cover" />
-                  {genieStatus !== 'live' && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-slate-950/75 text-[11px] text-slate-300">
-                      {genieStatus === 'connecting' ? 'Establishing WebRTC recon feed...' : 'Recon stream offline'}
-                    </div>
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  {genieStatus !== 'live' ? (
-                    <button
-                      type="button"
-                      disabled={genieStatus === 'connecting'}
-                      onClick={startRecon}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 cursor-pointer"
-                    >
-                      <Radio className="h-3.5 w-3.5" />
-                      Launch Recon Feed
-                    </button>
+                <textarea
+                  rows={2}
+                  value={geniePrompt}
+                  onChange={(e) => setGeniePrompt(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  disabled={genieBusy}
+                  onClick={runGenie}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
+                >
+                  {genieBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <button
-                      type="button"
-                      onClick={stopRecon}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer"
-                    >
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                      End Recon Feed
-                    </button>
+                    <Radio className="h-3.5 w-3.5" />
                   )}
-                </div>
-                {genieErr && (
-                  <div className="rounded border border-amber-500/40 bg-amber-950/35 p-2.5 text-[11px] text-amber-200">
-                    {genieErr}
+                  Launch 3D Field Recon
+                </button>
+                {genieInfo && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700 space-y-1.5">
+                    {genieInfo.message && <p>{genieInfo.message}</p>}
+                    {genieInfo.embedUrl && (
+                      <iframe
+                        src={genieInfo.embedUrl}
+                        title="Field Recon Viewport"
+                        className="h-44 w-full rounded-lg border border-slate-300"
+                      />
+                    )}
                   </div>
                 )}
               </div>
@@ -1202,4 +1031,4 @@ export function CommandDrawers({
       </div>
     </aside>
   );
-}
+};

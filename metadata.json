@@ -1,6 +1,6 @@
 {
   "name": "Iron Meridian: World War 3",
-  "description": "Real-time modern global warfare grand strategy game with land, air, and naval command, diplomacy, tech research, and satellite theater maps.",
+  "description": "Real-time grand strategy war game across South and East Asia featuring road-view cartography, 7-resource logistics, 11-branch research, named armies, and bot vs bot command.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

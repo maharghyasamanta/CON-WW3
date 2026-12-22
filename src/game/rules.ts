@@ -1,10 +1,18 @@
 import {
   BUILDING_DEFS,
+  LOADOUT_DEFS,
+  MARKET_BASE_PRICES,
+  MARKET_LOT_SIZE,
+  MARKET_SPREAD,
+  MAX_RESEARCH_SLOTS,
   NEUTRAL_FACTION_ID,
   PLAYABLE_FACTIONS,
   PROVINCE_MAP,
+  RESOURCE_KEYS,
+  TECH_MAP,
   TECH_NODES,
   UNIT_DEFS,
+  emptyResources,
   getFactionDef,
 } from './mapData';
 import { getOfficerBonusValue, getOfficerDef } from './officers';
@@ -14,12 +22,16 @@ import {
   FactionId,
   GameState,
   GlobalRankingEntry,
+  LoadoutId,
+  MarketState,
+  MissileKind,
   NationState,
   OfficerBonusKind,
   ProvinceDef,
   ProvinceState,
   Resources,
   SpectatorResultRow,
+  TradeableResourceKey,
   UnitEntity,
   UnitType,
 } from './types';
@@ -46,57 +58,93 @@ export function getTechModifiers(nation: NationState) {
   const unlockedSet = new Set(nation.tech.unlocked);
   const attackMult: Record<string, number> = {};
   const hpMult: Record<string, number> = {};
+  const unlockedUnits = new Set<UnitType>();
+  const unlockedMissiles = new Set<MissileKind>(['conventional']);
+  const unlockedLoadouts = new Set<LoadoutId>(['standard']);
   let incomeMult = 1;
   let speedMult = 1;
   let fortBonus = 0;
+  let visionBonus = 0;
+  let unlocksNuclear = false;
 
   for (const node of TECH_NODES) {
     if (!unlockedSet.has(node.id)) continue;
-    if (node.effects.incomeMult) incomeMult *= node.effects.incomeMult;
-    if (node.effects.speedMult) speedMult *= node.effects.speedMult;
-    if (node.effects.fortBonus) fortBonus += node.effects.fortBonus;
-    if (node.effects.attackMult) {
-      for (const [k, v] of Object.entries(node.effects.attackMult)) {
+    const e = node.effects;
+    if (e.incomeMult) incomeMult *= e.incomeMult;
+    if (e.speedMult) speedMult *= e.speedMult;
+    if (e.fortBonus) fortBonus += e.fortBonus;
+    if (e.visionBonus) visionBonus += e.visionBonus;
+    if (e.unlocksUnit) unlockedUnits.add(e.unlocksUnit);
+    if (e.unlocksMissile) unlockedMissiles.add(e.unlocksMissile);
+    if (e.unlocksLoadout) unlockedLoadouts.add(e.unlocksLoadout);
+    if (e.unlocksNuclear) unlocksNuclear = true;
+    if (e.attackMult) {
+      for (const [k, v] of Object.entries(e.attackMult)) {
         attackMult[k] = (attackMult[k] ?? 1) * v;
       }
     }
-    if (node.effects.hpMult) {
-      for (const [k, v] of Object.entries(node.effects.hpMult)) {
+    if (e.hpMult) {
+      for (const [k, v] of Object.entries(e.hpMult)) {
         hpMult[k] = (hpMult[k] ?? 1) * v;
       }
     }
   }
 
-  return { attackMult, hpMult, incomeMult, speedMult, fortBonus };
+  return {
+    attackMult,
+    hpMult,
+    incomeMult,
+    speedMult,
+    fortBonus,
+    visionBonus,
+    unlockedUnits,
+    unlockedMissiles,
+    unlockedLoadouts,
+    unlocksNuclear,
+  };
 }
 
 export function canAfford(resources: Resources, cost: Partial<Resources>): boolean {
-  return (
-    resources.funds >= (cost.funds ?? 0) &&
-    resources.supplies >= (cost.supplies ?? 0) &&
-    resources.fuel >= (cost.fuel ?? 0) &&
-    resources.manpower >= (cost.manpower ?? 0) &&
-    resources.rare >= (cost.rare ?? 0)
-  );
+  for (const key of RESOURCE_KEYS) {
+    if ((resources[key] ?? 0) < (cost[key] ?? 0)) return false;
+  }
+  return true;
 }
 
 export function deductCost(resources: Resources, cost: Partial<Resources>): Resources {
-  return {
-    funds: Math.max(0, resources.funds - (cost.funds ?? 0)),
-    supplies: Math.max(0, resources.supplies - (cost.supplies ?? 0)),
-    fuel: Math.max(0, resources.fuel - (cost.fuel ?? 0)),
-    manpower: Math.max(0, resources.manpower - (cost.manpower ?? 0)),
-    rare: Math.max(0, resources.rare - (cost.rare ?? 0)),
-  };
+  const next = { ...resources };
+  for (const key of RESOURCE_KEYS) {
+    next[key] = Math.max(0, (next[key] ?? 0) - (cost[key] ?? 0));
+  }
+  return next;
 }
 
 export function getBuildingCost(type: BuildingType, currentLevel: number): Partial<Resources> {
   const def = BUILDING_DEFS[type];
   const scale = 1 + currentLevel * 0.55;
   return {
-    funds: Math.round(def.baseCostFunds * scale),
+    money: Math.round(def.baseCostMoney * scale),
     supplies: Math.round(def.baseCostSupplies * scale),
+    components: Math.round(def.baseCostComponents * scale),
   };
+}
+
+export function getMarketBuyCost(
+  market: MarketState,
+  resource: TradeableResourceKey,
+  amount = MARKET_LOT_SIZE
+): number {
+  const unitPrice = market.prices[resource] ?? MARKET_BASE_PRICES[resource];
+  return Math.max(10, Math.round(unitPrice * (1 + MARKET_SPREAD) * amount));
+}
+
+export function getMarketSellValue(
+  market: MarketState,
+  resource: TradeableResourceKey,
+  amount = MARKET_LOT_SIZE
+): number {
+  const unitPrice = market.prices[resource] ?? MARKET_BASE_PRICES[resource];
+  return Math.max(8, Math.round(unitPrice * (1 - MARKET_SPREAD) * amount));
 }
 
 export function getProvinceIncomePerHour(
@@ -105,35 +153,36 @@ export function getProvinceIncomePerHour(
   nation: NationState | undefined,
   state?: GameState
 ): Resources {
-  const industryMult = 1 + (pState.buildings.industry ?? 0) * 0.35;
+  const industryMult = 1 + (pState.buildings.industry ?? 0) * 0.32;
+  const recruitMult = 1 + (pState.buildings.recruiting ?? 0) * 0.25;
   const techMult = nation ? getTechModifiers(nation).incomeMult : 1;
   const moraleRatio = pState.maxHp > 0 ? Math.max(0, Math.min(1, pState.hp / pState.maxHp)) : 1;
-  const moraleMult = 0.5 + 0.5 * moraleRatio;
+  const moraleMult = 0.45 + 0.55 * moraleRatio;
   const econOfficerBonus = getOfficerBonusAtProvince(state, pState.owner, pState.id, 'economy');
-  const mult = industryMult * techMult * moraleMult * (1 + econOfficerBonus) * 0.25; // scaled per game hour
+  const mult = industryMult * techMult * moraleMult * (1 + econOfficerBonus) * 0.28;
 
   return {
-    funds: (def.baseIncome.funds ?? 0) * mult,
     supplies: (def.baseIncome.supplies ?? 0) * mult,
+    components: (def.baseIncome.components ?? 0) * mult,
     fuel: (def.baseIncome.fuel ?? 0) * mult,
-    manpower: (def.baseIncome.manpower ?? 0) * mult,
+    electronics: (def.baseIncome.electronics ?? 0) * mult,
     rare: (def.baseIncome.rare ?? 0) * mult,
+    manpower: (def.baseIncome.manpower ?? 0) * mult * recruitMult,
+    money: (def.baseIncome.money ?? 0) * mult,
   };
 }
 
 export function getNationIncomePerHour(state: GameState, factionId: FactionId): Resources {
-  const total: Resources = { funds: 0, supplies: 0, fuel: 0, manpower: 0, rare: 0 };
+  const total = emptyResources();
   const nation = state.nations[factionId];
   for (const pState of Object.values(state.provinces)) {
     if (pState.owner !== factionId) continue;
     const def = PROVINCE_MAP[pState.id];
     if (!def || def.isSea) continue;
     const inc = getProvinceIncomePerHour(def, pState, nation, state);
-    total.funds += inc.funds;
-    total.supplies += inc.supplies;
-    total.fuel += inc.fuel;
-    total.manpower += inc.manpower;
-    total.rare += inc.rare;
+    for (const key of RESOURCE_KEYS) {
+      total[key] += inc[key];
+    }
   }
   return total;
 }
@@ -219,7 +268,6 @@ export function getNeighborsForDomain(provinceId: string, domain: Domain): strin
   });
 }
 
-// Shortest BFS path between provinces respecting unit domain
 export function findRoute(fromId: string, toId: string, domain: Domain): string[] | null {
   if (fromId === toId) return [];
   const start = PROVINCE_MAP[fromId];
@@ -237,13 +285,42 @@ export function findRoute(fromId: string, toId: string, domain: Domain): string[
       if (visited.has(nextId)) continue;
       const nextPath = [...path, nextId];
       if (nextId === toId) {
-        return nextPath.slice(1); // exclude origin
+        return nextPath.slice(1);
       }
       visited.add(nextId);
       queue.push(nextPath);
     }
   }
   return null;
+}
+
+export function canStartResearchNode(
+  techId: string,
+  nation: NationState,
+  currentDay: number
+): { ok: boolean; reason?: string } {
+  const node = TECH_MAP[techId];
+  if (!node) return { ok: false, reason: 'Technology not found' };
+  if (nation.tech.unlocked.includes(techId)) return { ok: false, reason: 'Already researched' };
+  if (nation.tech.activeSlots.some((s) => s.techId === techId)) {
+    return { ok: false, reason: 'Currently researching' };
+  }
+  if (nation.tech.activeSlots.length >= MAX_RESEARCH_SLOTS) {
+    return { ok: false, reason: 'Both research slots occupied (max 2)' };
+  }
+  if (currentDay < node.unlockDay) {
+    return { ok: false, reason: `Requires Day ${node.unlockDay} (Current Day ${currentDay})` };
+  }
+  for (const req of node.requires) {
+    if (!nation.tech.unlocked.includes(req)) {
+      const reqName = TECH_MAP[req]?.name ?? req;
+      return { ok: false, reason: `Requires ${reqName}` };
+    }
+  }
+  if (!canAfford(nation.resources, node.cost)) {
+    return { ok: false, reason: 'Insufficient resources' };
+  }
+  return { ok: true };
 }
 
 export function canRecruitUnit(
@@ -253,9 +330,15 @@ export function canRecruitUnit(
 ): { ok: boolean; reason?: string } {
   const def = UNIT_DEFS[unitType];
   const prov = PROVINCE_MAP[pState.id];
-  if (!prov || prov.isSea) return { ok: false, reason: 'Cannot build at sea' };
+  if (!def || !prov || prov.isSea) return { ok: false, reason: 'Cannot deploy at sea' };
   if (def.domain === 'sea' && !prov.isCoastal) {
     return { ok: false, reason: 'Coastal port required' };
+  }
+  if (def.requiresTech && !nation.tech.unlocked.includes(def.requiresTech)) {
+    return {
+      ok: false,
+      reason: `Requires ${TECH_MAP[def.requiresTech]?.name ?? def.requiresTech} research`,
+    };
   }
   if (def.requiresBuilding) {
     const lvl = pState.buildings[def.requiresBuilding.type] ?? 0;
@@ -272,6 +355,77 @@ export function canRecruitUnit(
   return { ok: true };
 }
 
+export function getArmyCombatStats(
+  unit: UnitEntity,
+  nation: NationState | undefined,
+  state?: GameState
+) {
+  const def = UNIT_DEFS[unit.type];
+  const mods = nation ? getTechModifiers(nation) : null;
+  const loadoutDef = LOADOUT_DEFS[unit.loadout ?? 'standard'];
+  const hpRatio = unit.maxHp > 0 ? Math.max(0.25, unit.hp / unit.maxHp) : 1;
+  const sizeScale = Math.max(1, unit.size ?? 1);
+  const provMorale = state?.provinces[unit.provinceId]?.hp ?? 90;
+  const efficiency = Math.max(
+    0.55,
+    Math.min(1.25, (0.65 + 0.35 * (provMorale / 100)) * (loadoutDef.attackMult * 0.5 + 0.5))
+  );
+
+  const atkTech = mods?.attackMult[unit.type] ?? 1;
+  const speedTech = mods?.speedMult ?? 1;
+  const boostMult = unit.boostActive ? 1.35 : 1;
+
+  const attack = Math.round(
+    def.attack * atkTech * loadoutDef.attackMult * (0.55 + 0.45 * hpRatio) * (1 + unit.vetRank * 0.12) * Math.sqrt(sizeScale)
+  );
+  const defense = Math.round(
+    def.defense * loadoutDef.defenseMult * (1 + unit.vetRank * 0.08) * Math.sqrt(sizeScale)
+  );
+  const speed = Number((def.speed * speedTech * loadoutDef.speedMult * boostMult).toFixed(3));
+
+  return {
+    attack,
+    defense,
+    speed,
+    efficiencyPct: Math.round(efficiency * 100),
+  };
+}
+
+export function estimateEdgeTravelSec(
+  fromId: string,
+  toId: string,
+  unit: Pick<UnitEntity, 'type' | 'loadout' | 'boostActive'>,
+  nation: NationState | undefined
+): number {
+  const fromDef = PROVINCE_MAP[fromId];
+  const toDef = PROVINCE_MAP[toId];
+  if (!fromDef || !toDef) return 10;
+  const speedTech = nation ? getTechModifiers(nation).speedMult : 1;
+  const loadoutSpeed = LOADOUT_DEFS[unit.loadout ?? 'standard'].speedMult;
+  const boostMult = unit.boostActive ? 1.35 : 1;
+  const speed = UNIT_DEFS[unit.type].speed * speedTech * loadoutSpeed * boostMult;
+  const dLat = toDef.lat - fromDef.lat;
+  const dLng = toDef.lng - fromDef.lng;
+  const distDeg = Math.max(2.5, Math.hypot(dLat, dLng * 0.89));
+  return distDeg / (speed * 7.5);
+}
+
+export function estimateRouteEtaSec(
+  unit: UnitEntity,
+  nation: NationState | undefined
+): number {
+  if (!unit.toProvinceId) return 0;
+  const firstFrom = unit.fromProvinceId ?? unit.provinceId;
+  const firstEdgeTotal = estimateEdgeTravelSec(firstFrom, unit.toProvinceId, unit, nation);
+  let total = Math.max(0, firstEdgeTotal * (1 - unit.moveProgress));
+  let cur = unit.toProvinceId;
+  for (const next of unit.path) {
+    total += estimateEdgeTravelSec(cur, next, unit, nation);
+    cur = next;
+  }
+  return total;
+}
+
 export function computeAttackDamage(
   attacker: UnitEntity,
   defender: UnitEntity,
@@ -284,11 +438,14 @@ export function computeAttackDamage(
   const dDef = UNIT_DEFS[defender.type];
   const aMods = attackerNation ? getTechModifiers(attackerNation) : null;
   const dMods = defenderNation ? getTechModifiers(defenderNation) : null;
+  const aLoadout = LOADOUT_DEFS[attacker.loadout ?? 'standard'];
+  const dLoadout = LOADOUT_DEFS[defender.loadout ?? 'standard'];
 
   const techAtk = aMods?.attackMult[attacker.type] ?? 1;
   const bonus = aDef.bonusVs[defender.type] ?? 1;
   const vetBonus = 1 + attacker.vetRank * 0.12;
-  const healthFactor = 0.55 + 0.45 * (attacker.hp / attacker.maxHp);
+  const healthFactor = 0.55 + 0.45 * (attacker.hp / Math.max(1, attacker.maxHp));
+  const sizeFactor = Math.sqrt(Math.max(1, attacker.size ?? 1));
 
   let officerAtk = getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'attack');
   if (aDef.domain === 'sea') {
@@ -300,11 +457,25 @@ export function computeAttackDamage(
     officerAtk += getOfficerBonusAtProvince(state, attacker.owner, attacker.provinceId, 'range');
   }
 
-  const rawAttack = aDef.attack * techAtk * bonus * vetBonus * healthFactor * (1 + officerAtk);
+  const rawAttack =
+    aDef.attack *
+    techAtk *
+    bonus *
+    vetBonus *
+    healthFactor *
+    sizeFactor *
+    aLoadout.attackMult *
+    (1 + officerAtk);
+
   const fortLevel = defenderProvince?.buildings.fort ?? 0;
+  const bypass = Math.min(0.65, aLoadout.fortBypass + (attacker.type === 'special_forces' ? 0.35 : 0));
   const officerDef = getOfficerBonusAtProvince(state, defender.owner, defenderProvince?.id, 'defense');
-  const fortMitigation = Math.min(0.75, fortLevel * 0.16 + (dMods?.fortBonus ?? 0) + officerDef);
-  const armorFactor = 1 - Math.min(0.45, dDef.defense / 95);
+  const rawFortMitigation = Math.min(
+    0.75,
+    fortLevel * 0.14 + (dMods?.fortBonus ?? 0) + officerDef
+  );
+  const fortMitigation = rawFortMitigation * (1 - bypass);
+  const armorFactor = 1 - Math.min(0.45, (dDef.defense * dLoadout.defenseMult) / 100);
 
   return Math.max(4, Math.round(rawAttack * (1 - fortMitigation) * (0.75 + armorFactor * 0.5)));
 }
@@ -318,7 +489,7 @@ export function getAntiAirInterceptChance(
   const pDef = PROVINCE_MAP[targetProvinceId];
   if (!pState || !pDef) return 0;
 
-  let chance = (pState.buildings.antiair ?? 0) * 0.22;
+  let chance = (pState.buildings.antiair ?? 0) * 0.18;
 
   const nearbyIds = new Set<string>([targetProvinceId, ...pDef.neighbors]);
   for (const u of state.units) {
@@ -396,7 +567,7 @@ export function canCaptureProvince(unit: UnitEntity, pState: ProvinceState, stat
   if (!def || def.isSea) return false;
   if (pState.owner === unit.owner) return false;
   const uDef = UNIT_DEFS[unit.type];
-  if (uDef.domain !== 'land') return false; // only land units occupy provinces!
+  if (uDef.domain !== 'land') return false;
   if (pState.owner === NEUTRAL_FACTION_ID) return true;
   return isHostile(state, unit.owner, pState.owner);
 }
@@ -406,20 +577,13 @@ export function getRangedTargetProvinces(unit: UnitEntity): string[] {
   if (!def.range || def.range <= 0) return [];
   const prov = PROVINCE_MAP[unit.provinceId];
   if (!prov) return [];
-  if (def.domain === 'sea') {
-    const out = new Set<string>([...prov.neighbors, ...(prov.seaNeighbors ?? [])]);
-    return Array.from(out);
+  if (def.domain === 'sea' || def.domain === 'air') {
+    return Array.from(new Set<string>([...prov.neighbors, ...(prov.seaNeighbors ?? [])]));
   }
-  if (def.domain === 'air') {
-    const out = new Set<string>([...prov.neighbors, ...(prov.seaNeighbors ?? [])]);
-    return Array.from(out);
-  }
-  // Land artillery fires into adjacent land/coastal provinces
   return prov.neighbors.filter((id) => PROVINCE_MAP[id] && !PROVINCE_MAP[id].isSea);
 }
 
 export function findBestCombatTarget(unit: UnitEntity, state: GameState): UnitEntity | null {
-  // Always prioritize hostile units in the exact same province first
   const local = state.units.find(
     (other) =>
       other.id !== unit.id &&
@@ -429,7 +593,6 @@ export function findBestCombatTarget(unit: UnitEntity, state: GameState): UnitEn
   );
   if (local) return local;
 
-  // Ranged bombardment (artillery, bombers, cruisers)
   const rangedProvs = getRangedTargetProvinces(unit);
   if (rangedProvs.length === 0) return null;
   const rangedSet = new Set(rangedProvs);
@@ -452,11 +615,19 @@ export function evaluateGameOutcome(state: GameState): 'victory' | 'defeat' | nu
   if (state.phase !== 'playing') return null;
   const playerVp = getVictoryPoints(state, state.playerFaction);
   if (playerVp >= state.vpTarget) return 'victory';
+
+  const coalitionVp = getCoalitionVictoryPoints(state, state.playerFaction);
+  const nation = state.nations[state.playerFaction];
+  const hasCoalitionAllies =
+    nation && PLAYABLE_FACTIONS.some((fid) => fid !== state.playerFaction && nation.diplomacy[fid] === 'coalition');
+  if (hasCoalitionAllies && coalitionVp >= Math.round(state.vpTarget * 1.45)) {
+    return 'victory';
+  }
+
   const playerProvs = getProvinceCount(state, state.playerFaction);
   const playerUnits = state.units.filter((u) => u.owner === state.playerFaction && u.hp > 0).length;
   if (playerProvs === 0 && playerUnits === 0) return 'defeat';
   if (playerProvs === 0) {
-    // Allow brief last stand only if land units are still moving to recapture
     const landUnits = state.units.filter(
       (u) => u.owner === state.playerFaction && UNIT_DEFS[u.type].domain === 'land'
     );
@@ -465,10 +636,9 @@ export function evaluateGameOutcome(state: GameState): 'victory' | 'defeat' | nu
   return null;
 }
 
-// Compute heading angle (radians) from lng/lat delta on equirectangular plane
 export function computeHeading(fromLat: number, fromLng: number, toLat: number, toLng: number): number {
   const dx = toLng - fromLng;
-  const dy = -(toLat - fromLat); // screen Y down
+  const dy = -(toLat - fromLat);
   return Math.atan2(dy, dx);
 }
 

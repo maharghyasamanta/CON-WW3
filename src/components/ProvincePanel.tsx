@@ -1,514 +1,539 @@
-import { useState } from 'react';
-import { Award, Crosshair, EyeOff, Flame, Shield, X } from 'lucide-react';
-import { computeVisibleProvinces } from '../game/ai';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Crosshair,
+  Flag,
+  Hammer,
+  Navigation,
+  Rocket,
+  Shield,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   BUILDING_DEFS,
   BUILDING_LIST,
+  INSURGENCY_MORALE_THRESHOLD,
   MISSILE_DEFS,
   PROVINCE_DEFS,
   PROVINCE_MAP,
+  RESOURCE_KEYS,
+  RESOURCE_META,
+  TECH_MAP,
   UNIT_DEFS,
   UNIT_LIST,
   getFactionDef,
 } from '../game/mapData';
-import { getOfficerBonusValue, getOfficerDef } from '../game/officers';
 import {
   canAfford,
   canRecruitUnit,
   formatDuration,
   getBuildingCost,
-  getNeighborsForDomain,
   getProvinceDistanceHops,
+  getProvinceIncomePerHour,
 } from '../game/rules';
 import { BuildingType, GameState, MissileKind, UnitType } from '../game/types';
 
-const UNIT_ART: Partial<Record<UnitType, string>> = {
-  tank: '/src/assets/images/unit_armor_emblem_1797933769189.jpg',
-  cruiser: '/src/assets/images/unit_naval_emblem_1797933768795.jpg',
-  bomber: '/src/assets/images/unit_stealth_emblem_1797933770153.jpg',
-};
-
 interface ProvincePanelProps {
   gameState: GameState;
+  provinceId: string | null;
+  onClose: () => void;
   onRecruit: (provinceId: string, unitType: UnitType) => void;
   onBuild: (provinceId: string, buildingType: BuildingType) => void;
   onSelectUnit: (unitId: string) => void;
-  onOrderMove: (unitId: string, targetProvinceId: string) => void;
-  onOrderStackMove: (sourceProvinceId: string, targetProvinceId: string) => void;
-  onLaunchMissile: (fromProvId: string, targetProvId: string, kind: MissileKind) => void;
-  onClose: () => void;
+  onStackMove: (sourceProvinceId: string, targetProvinceId: string) => void;
+  onSetRallyPoint: (provinceId: string, rallyProvinceId: string | null) => void;
+  onLaunchMissile: (
+    fromProvId: string,
+    targetProvId: string,
+    kind: MissileKind
+  ) => void;
 }
 
-export function ProvincePanel({
+const MISSILE_KINDS: MissileKind[] = [
+  'conventional',
+  'ballistic',
+  'cruise',
+  'chemical',
+  'nuclear',
+  'icbm',
+];
+
+export const ProvincePanel: React.FC<ProvincePanelProps> = ({
   gameState,
+  provinceId,
+  onClose,
   onRecruit,
   onBuild,
   onSelectUnit,
-  onOrderMove,
-  onOrderStackMove,
+  onStackMove,
+  onSetRallyPoint,
   onLaunchMissile,
-  onClose,
-}: ProvincePanelProps) {
-  const [missileTarget, setMissileTarget] = useState<string>('');
-  const isSpectator = gameState.gameMode === 'spectator';
+}) => {
+  const [stackTarget, setStackTarget] = useState('');
+  const [missileKind, setMissileKind] = useState<MissileKind>('conventional');
+  const [missileTarget, setMissileTarget] = useState('');
+  const [unitFilter, setUnitFilter] = useState<'all' | 'land' | 'air' | 'sea'>('all');
 
-  const selectedUnit = gameState.selectedUnitId
-    ? gameState.units.find((u) => u.id === gameState.selectedUnitId)
-    : null;
-  const provId = selectedUnit?.provinceId ?? gameState.selectedProvinceId;
-  if (!provId) return null;
+  const pDef = provinceId ? PROVINCE_MAP[provinceId] : null;
+  const pState = provinceId ? gameState.provinces[provinceId] : null;
 
-  const def = PROVINCE_MAP[provId];
-  const pState = gameState.provinces[provId];
-  if (!def || !pState) return null;
-
-  const visibleIds = isSpectator
-    ? null
-    : computeVisibleProvinces(gameState, gameState.playerFaction);
-  const isVisible = visibleIds === null || visibleIds.has(provId);
-
-  const fDef = getFactionDef(pState.owner);
+  const ownerDef = pState ? getFactionDef(pState.owner) : null;
   const playerNation = gameState.nations[gameState.playerFaction];
-  const isOwned = !isSpectator && pState.owner === gameState.playerFaction;
-  const unitsHere = isVisible
-    ? gameState.units.filter((u) => u.provinceId === provId)
-    : [];
-  const officersHere = (gameState.officers ?? []).filter(
-    (o) => o.provinceId === provId && (isVisible || o.owner === gameState.playerFaction)
+  const isOwned = Boolean(
+    pState &&
+      pState.owner === gameState.playerFaction &&
+      gameState.gameMode !== 'spectator'
   );
-  const friendlyStationaryHere = unitsHere.filter(
-    (u) => !isSpectator && u.owner === gameState.playerFaction && !u.toProvinceId
+
+  const unitsHere = useMemo(() => {
+    if (!provinceId) return [];
+    return gameState.units.filter((u) => u.hp > 0 && u.provinceId === provinceId);
+  }, [gameState.units, provinceId]);
+
+  const friendlyStationary = useMemo(
+    () => unitsHere.filter((u) => u.owner === gameState.playerFaction && !u.toProvinceId),
+    [gameState.playerFaction, unitsHere]
+  );
+
+  const hasSsbnHere = useMemo(
+    () =>
+      unitsHere.some(
+        (u) => u.owner === gameState.playerFaction && u.type === 'ssbn'
+      ),
+    [gameState.playerFaction, unitsHere]
+  );
+
+  if (!pDef || !pState || !ownerDef) return null;
+
+  const inc = getProvinceIncomePerHour(
+    pDef,
+    pState,
+    gameState.nations[pState.owner],
+    gameState
   );
   const siloLvl = pState.buildings.silo ?? 0;
-  const hasNuclearTech = playerNation.tech.unlocked.includes('nuclear_1');
-  const moralePct = pState.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((pState.hp / pState.maxHp) * 100))) : 100;
-  const validMissileTargets =
-    isOwned && siloLvl >= 1
-      ? PROVINCE_DEFS.filter(
-          (p) =>
-            !p.isSea &&
-            p.id !== provId &&
-            gameState.provinces[p.id]?.owner !== gameState.playerFaction &&
-            getProvinceDistanceHops(provId, p.id) <=
-              (siloLvl >= 2 && hasNuclearTech ? MISSILE_DEFS.nuclear.rangeHops : MISSILE_DEFS.conventional.rangeHops)
-        )
+  const morale = Math.round(pState.hp);
+  const insurgencyRisk = morale < INSURGENCY_MORALE_THRESHOLD && !pDef.isSea;
+
+  const selectedMissileDef = MISSILE_DEFS[missileKind];
+  const missileTargets =
+    isOwned || hasSsbnHere
+      ? PROVINCE_DEFS.filter((t) => {
+          if (t.isSea || t.id === pDef.id) return false;
+          const dist = getProvinceDistanceHops(pDef.id, t.id);
+          return dist <= selectedMissileDef.rangeHops;
+        })
       : [];
-  const effectiveMissileTarget =
-    validMissileTargets.some((p) => p.id === missileTarget)
-      ? missileTarget
-      : validMissileTargets[0]?.id ?? '';
-  const neighbors = selectedUnit
-    ? getNeighborsForDomain(
-        selectedUnit.toProvinceId ?? selectedUnit.provinceId,
-        UNIT_DEFS[selectedUnit.type].domain
-      )
-    : [];
-  const stackNeighbors =
-    !selectedUnit && friendlyStationaryHere.length > 1
-      ? getNeighborsForDomain(provId, 'land').slice(0, 5)
-      : [];
+
+  const filteredUnits = UNIT_LIST.filter(
+    (u) => unitFilter === 'all' || u.domain === unitFilter
+  );
 
   return (
     <aside
-      aria-label={selectedUnit ? 'Selected Unit Command' : 'Selected Province Command'}
-      className="pointer-events-auto fixed bottom-14 left-2.5 z-20 w-[calc(100vw-20px)] max-w-[272px] max-h-[42vh] overflow-y-auto theater-scroll rounded-lg border border-sky-200/30 p-3 shadow-2xl sm:bottom-2.5 sm:max-h-[44vh]"
-      style={{ backgroundColor: 'rgba(11, 24, 36, 0.94)' }}
+      aria-label="Province Command Panel"
+      className="fixed right-4 top-20 bottom-20 z-20 flex w-[360px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white/95 text-slate-900 shadow-2xl"
     >
       {/* Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-slate-700/70 pb-2">
+      <div className="flex items-start justify-between border-b border-slate-200 bg-slate-50/90 px-4 py-3">
         <div>
           <div className="flex items-center gap-2">
             <span
-              className="inline-block h-2.5 w-2.5 rounded-sm border border-white/50"
-              style={{ backgroundColor: fDef.color }}
+              className="h-3 w-3 rounded-full border border-slate-300"
+              style={{ backgroundColor: ownerDef.color }}
             />
-            <h2 className="font-display text-lg font-bold leading-none tracking-wide text-white">
-              {selectedUnit ? UNIT_DEFS[selectedUnit.type].name : def.name}
+            <h2 className="text-sm font-bold text-slate-900">
+              {pDef.name} ({pDef.vpValue})
             </h2>
-          </div>
-          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-300">
-            <span>{selectedUnit ? getFactionDef(selectedUnit.owner).name : def.countryLabel}</span>
-            <span aria-hidden="true">·</span>
-            <span>{def.isSea ? 'Sea Zone' : `${def.vpValue} VP`}</span>
-            {def.isCoastal && !def.isSea && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Port</span>
-              </>
+            {pDef.isCapital && (
+              <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-blue-700">
+                Capital
+              </span>
             )}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            {ownerDef.name} · {pDef.isSea ? 'Sea Zone' : pDef.isCoastal ? 'Coastal City' : 'Inland Sector'}
           </div>
         </div>
         <button
           type="button"
-          aria-label="Close command panel"
           onClick={onClose}
-          className="rounded p-1 text-slate-400 hover:bg-slate-700/60 hover:text-white cursor-pointer"
+          aria-label="Close province panel"
+          className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 cursor-pointer"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Selected Unit Details & Quick Deploy Buttons */}
-      {selectedUnit && (
-        <div className="mt-2.5 space-y-2.5">
-          <div className="flex items-center gap-2.5">
-            {UNIT_ART[selectedUnit.type] && (
-              <img
-                src={UNIT_ART[selectedUnit.type]}
-                alt={UNIT_DEFS[selectedUnit.type].name}
-                referrerPolicy="no-referrer"
-                className="h-14 w-14 shrink-0 rounded border border-slate-600/60 object-cover"
+      {/* Scrollable Body */}
+      <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
+        {/* Morale & Capture Status */}
+        {!pDef.isSea && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-700">Province Morale</span>
+              <span
+                className={`font-mono-nums font-bold ${
+                  insurgencyRisk ? 'text-red-600' : 'text-emerald-700'
+                }`}
+              >
+                {morale}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className={`h-full transition-all ${
+                  morale >= 60 ? 'bg-emerald-500' : morale >= 34 ? 'bg-amber-500' : 'bg-red-500'
+                }`}
+                style={{ width: `${morale}%` }}
               />
-            )}
-            <div className="min-w-0 flex-1 text-xs">
-              <div className="font-semibold text-sky-200">{UNIT_DEFS[selectedUnit.type].role}</div>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-nums text-[11px] text-slate-300">
-                <span>
-                  HP {Math.max(0, Math.round(selectedUnit.hp))}/{selectedUnit.maxHp}
-                </span>
-                <span>ATK {UNIT_DEFS[selectedUnit.type].attack}</span>
-                <span>DEF {UNIT_DEFS[selectedUnit.type].defense}</span>
-                {UNIT_DEFS[selectedUnit.type].range ? (
-                  <span className="text-amber-300">RNG {UNIT_DEFS[selectedUnit.type].range}</span>
-                ) : null}
+            </div>
+            {insurgencyRisk && (
+              <div className="flex items-center gap-1.5 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Morale below {INSURGENCY_MORALE_THRESHOLD}% — garrison troops to prevent rebellion!
               </div>
-              {selectedUnit.toProvinceId && (
-                <div className="mt-1 text-[11px] text-amber-300">
-                  En route to {PROVINCE_MAP[selectedUnit.toProvinceId]?.name}
-                </div>
-              )}
+            )}
+
+            <div className="flex flex-wrap gap-1 pt-1">
+              {RESOURCE_KEYS.filter((k) => inc[k] >= 0.3).map((k) => (
+                <span
+                  key={k}
+                  className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono-nums text-[10px] font-semibold text-slate-700"
+                >
+                  {RESOURCE_META[k].short} +{Math.round(inc[k] * 10) / 10}/h
+                </span>
+              ))}
             </div>
           </div>
+        )}
 
-          {selectedUnit.owner === gameState.playerFaction && neighbors.length > 0 && (
-            <div>
-              <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-slate-300">
-                <Crosshair className="h-3 w-3 text-sky-400" />
-                Deploy / Attack Adjacent
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {neighbors.slice(0, 6).map((nid) => {
-                  const nd = PROVINCE_MAP[nid];
-                  const ns = gameState.provinces[nid];
-                  if (!nd || !ns) return null;
-                  return (
-                    <button
-                      key={nid}
-                      type="button"
-                      onClick={() => onOrderMove(selectedUnit.id, nid)}
-                      className="rounded border border-slate-600/70 bg-slate-800/85 px-2 py-1 text-[11px] font-medium text-slate-100 hover:border-sky-400 hover:bg-sky-500/20 cursor-pointer whitespace-nowrap"
-                    >
-                      {nd.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Morale Bar & Assigned Officers */}
-      {!def.isSea && !selectedUnit && (
-        <div className="mt-2 space-y-1.5">
-          {isVisible ? (
-            <div className="flex items-center gap-2 text-[10px]">
-              <span className="text-slate-400">Morale</span>
-              <div className="h-1.5 flex-1 overflow-hidden rounded bg-slate-800">
-                <div
-                  className={`h-full ${moralePct >= 70 ? 'bg-emerald-400' : moralePct >= 40 ? 'bg-amber-400' : 'bg-red-500'}`}
-                  style={{ width: `${moralePct}%` }}
-                />
-              </div>
-              <span className="font-mono-nums font-semibold text-slate-200">{moralePct}%</span>
+        {/* Garrison & March Stack */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <Users className="h-3.5 w-3.5" /> Stationed Forces ({unitsHere.length})
+            </span>
+          </div>
+          {unitsHere.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 px-3 py-2 text-[11px] text-slate-400">
+              No formations currently inside sector.
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 rounded border border-slate-700/80 bg-slate-900/65 px-2 py-1.5 text-[11px] text-slate-400">
-              <EyeOff className="h-3.5 w-3.5 shrink-0" />
-              <span>Out of recon range — move units closer to observe.</span>
-            </div>
-          )}
-
-          {officersHere.length > 0 && (
             <div className="space-y-1">
-              {officersHere.map((off) => {
-                const oDef = getOfficerDef(off.id);
-                if (!oDef) return null;
-                return (
-                  <div
-                    key={off.id}
-                    className="flex items-center justify-between rounded border border-amber-400/35 bg-amber-950/25 px-2 py-1 text-[10px]"
-                  >
-                    <div className="flex items-center gap-1.5 text-amber-200 font-semibold">
-                      <Award className="h-3 w-3" />
-                      <span>{oDef.callsign}</span>
-                      <span className="font-mono-nums text-amber-300">Lv.{off.level}</span>
-                    </div>
-                    <span className="font-mono-nums text-emerald-300">
-                      +{Math.round(getOfficerBonusValue(off) * 100)}% {oDef.bonusKind}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Stationed Units */}
-      {isVisible && unitsHere.length > 0 && !selectedUnit && (
-        <div className="mt-2.5">
-          <div className="mb-1 text-[11px] font-semibold text-slate-300">
-            Units in Sector ({unitsHere.length})
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {unitsHere.map((u) => (
-              <button
-                key={u.id}
-                type="button"
-                onClick={() => onSelectUnit(u.id)}
-                className="flex items-center gap-1.5 rounded border border-slate-600/70 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-100 hover:border-sky-400 cursor-pointer"
-              >
-                <span
-                  className="inline-block h-2 w-2 rounded-full"
-                  style={{ backgroundColor: getFactionDef(u.owner).color }}
-                />
-                <span>{UNIT_DEFS[u.type].shortName}</span>
-                <span className="font-mono-nums text-[10px] text-slate-400">
-                  {Math.round(u.hp)}
-                </span>
-              </button>
-            ))}
-          </div>
-          {stackNeighbors.length > 0 && (
-            <div className="mt-2">
-              <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold text-sky-300">
-                <Crosshair className="h-3 w-3" />
-                March Stack ({friendlyStationaryHere.length})
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {stackNeighbors.map((nid) => {
-                  const nd = PROVINCE_MAP[nid];
-                  if (!nd) return null;
-                  return (
-                    <button
-                      key={nid}
-                      type="button"
-                      onClick={() => onOrderStackMove(provId, nid)}
-                      className="rounded border border-sky-400/40 bg-sky-950/40 px-2 py-0.5 text-[10px] font-medium text-sky-100 hover:border-sky-300 hover:bg-sky-500/25 cursor-pointer whitespace-nowrap"
-                    >
-                      {nd.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Recruit & Build (only for player-owned land provinces) */}
-      {isOwned && !def.isSea && !selectedUnit && (
-        <div className="mt-3 space-y-3">
-          {/* Active Queue */}
-          {pState.productionQueue.length > 0 && (
-            <div className="rounded border border-sky-400/30 bg-sky-950/35 px-2.5 py-2 text-[11px]">
-              <div className="font-semibold text-sky-200">Production Queue</div>
-              {pState.productionQueue.map((item, idx) => {
-                const label =
-                  item.kind === 'unit' && item.unitType
-                    ? UNIT_DEFS[item.unitType].name
-                    : item.buildingType
-                      ? BUILDING_DEFS[item.buildingType].name
-                      : 'Item';
-                const pct =
-                  idx === 0
-                    ? Math.min(
-                        100,
-                        Math.round((1 - item.remainingSec / Math.max(1, item.totalSec)) * 100)
-                      )
-                    : 0;
-                return (
-                  <div key={item.id} className="mt-1">
-                    <div className="flex items-center justify-between text-slate-200">
-                      <span className="truncate">{label}</span>
-                      <span className="font-mono-nums text-sky-300">
-                        {formatDuration(item.remainingSec)}
-                      </span>
-                    </div>
-                    {idx === 0 && (
-                      <div className="mt-1 h-1 w-full overflow-hidden rounded bg-slate-800">
-                        <div className="h-full bg-sky-400" style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Recruit Units */}
-          <div>
-            <div className="mb-1.5 text-[11px] font-semibold text-slate-300">Recruit Forces</div>
-            <div className="space-y-1">
-              {UNIT_LIST.map((uType) => {
-                const uDef = UNIT_DEFS[uType];
-                const check = canRecruitUnit(uType, pState, playerNation);
-                const costParts: Array<{ txt: string; short: boolean }> = [];
-                if (uDef.cost.funds)
-                  costParts.push({
-                    txt: `$${uDef.cost.funds}`,
-                    short: playerNation.resources.funds < uDef.cost.funds,
-                  });
-                if (uDef.cost.supplies)
-                  costParts.push({
-                    txt: `${uDef.cost.supplies}S`,
-                    short: playerNation.resources.supplies < uDef.cost.supplies,
-                  });
-                if (uDef.cost.fuel)
-                  costParts.push({
-                    txt: `${uDef.cost.fuel}F`,
-                    short: playerNation.resources.fuel < uDef.cost.fuel,
-                  });
-                if (uDef.cost.rare)
-                  costParts.push({
-                    txt: `${uDef.cost.rare}R`,
-                    short: playerNation.resources.rare < uDef.cost.rare,
-                  });
-                if (uDef.cost.manpower)
-                  costParts.push({
-                    txt: `${uDef.cost.manpower}M`,
-                    short: playerNation.resources.manpower < uDef.cost.manpower,
-                  });
-
+              {unitsHere.map((u) => {
+                const uOwner = getFactionDef(u.owner);
                 return (
                   <button
-                    key={uType}
+                    key={u.id}
                     type="button"
-                    disabled={!check.ok}
-                    onClick={() => onRecruit(def.id, uType)}
-                    className={`w-full rounded border px-2 py-1.5 text-left text-xs transition-colors ${
-                      check.ok
-                        ? 'border-slate-600/70 bg-slate-800/80 text-white hover:border-sky-400 hover:bg-sky-500/15 cursor-pointer'
-                        : 'border-slate-800 bg-slate-900/50 text-slate-500 cursor-not-allowed'
+                    onClick={() => onSelectUnit(u.id)}
+                    className={`flex w-full items-center justify-between rounded-xl border px-2.5 py-2 text-left transition cursor-pointer ${
+                      gameState.selectedUnitId === u.id
+                        ? 'border-blue-600 bg-blue-50'
+                        : 'border-slate-200 bg-white hover:border-blue-300'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-semibold leading-tight">{uDef.name}</span>
-                      {uDef.range ? (
-                        <span className="shrink-0 font-mono-nums text-[9px] text-amber-300">
-                          RNG {uDef.range}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="mt-0.5 truncate text-[10px] text-slate-400">
-                      {check.ok ? uDef.role : check.reason}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap gap-x-1.5 font-mono-nums text-[9px]">
-                      {costParts.map((c, idx) => (
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
                         <span
-                          key={idx}
-                          className={c.short ? 'text-red-400' : 'text-emerald-300/90'}
-                        >
-                          {c.txt}
+                          className="h-2.5 w-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: uOwner.color }}
+                        />
+                        <span className="truncate font-semibold text-slate-900">{u.name}</span>
+                        <span className="font-mono-nums text-[10px] font-bold text-slate-500">
+                          x{u.size}
                         </span>
-                      ))}
+                      </div>
                     </div>
+                    <span className="font-mono-nums text-[11px] font-semibold text-slate-600">
+                      {Math.ceil(u.hp)} HP
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {isOwned && friendlyStationary.length >= 1 && (
+            <div className="flex items-center gap-1.5 pt-1">
+              <select
+                value={stackTarget}
+                onChange={(e) => setStackTarget(e.target.value)}
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
+              >
+                <option value="">March stack to...</option>
+                {PROVINCE_DEFS.filter((p) => !p.isSea && p.id !== pDef.id).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!stackTarget}
+                onClick={() => stackTarget && onStackMove(pDef.id, stackTarget)}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-xl bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
+              >
+                <Navigation className="h-3.5 w-3.5" />
+                March All
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Production Queue */}
+        {pState.productionQueue.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Active Queue ({pState.productionQueue.length})
+            </div>
+            {pState.productionQueue.map((item) => {
+              const label =
+                item.kind === 'building' && item.buildingType
+                  ? BUILDING_DEFS[item.buildingType].name
+                  : item.unitType
+                    ? UNIT_DEFS[item.unitType].name
+                    : 'Production';
+              const pct = Math.min(
+                100,
+                Math.round(((item.totalSec - item.remainingSec) / Math.max(1, item.totalSec)) * 100)
+              );
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span className="text-slate-800">{label}</span>
+                    <span className="font-mono-nums text-blue-600">
+                      {formatDuration(item.remainingSec)}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div className="h-full bg-blue-600" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Recruit Forces */}
+        {isOwned && !pDef.isSea && (
+          <div className="space-y-2 border-t border-slate-200 pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Mobilize Units
+              </span>
+              <div className="flex gap-1">
+                {(['all', 'land', 'air', 'sea'] as const).map((dom) => (
+                  <button
+                    key={dom}
+                    type="button"
+                    onClick={() => setUnitFilter(dom)}
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase cursor-pointer ${
+                      unitFilter === dom
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {dom}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-1.5 max-h-56 overflow-y-auto pr-1">
+              {filteredUnits.map((uDef) => {
+                const chk = canRecruitUnit(uDef.type, pState, playerNation);
+                return (
+                  <button
+                    key={uDef.type}
+                    type="button"
+                    disabled={!chk.ok}
+                    onClick={() => onRecruit(pDef.id, uDef.type)}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left hover:border-blue-400 disabled:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900">{uDef.name}</div>
+                      <div className="truncate font-mono-nums text-[10px] text-slate-500">
+                        {chk.ok
+                          ? `$${uDef.cost.money ?? 0} · ${uDef.cost.supplies ?? 0}S · ${uDef.cost.components ?? 0}C · ${uDef.cost.manpower ?? 0}M`
+                          : chk.reason}
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono-nums text-[11px] font-bold text-blue-600">
+                      {formatDuration(uDef.buildSec)}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
+        )}
 
-          {/* Infrastructure Upgrades */}
-          <div>
-            <div className="mb-1.5 flex items-center gap-1 text-[11px] font-semibold text-slate-300">
-              <Shield className="h-3 w-3 text-amber-400" />
-              Infrastructure
+        {/* Infrastructure */}
+        {isOwned && !pDef.isSea && (
+          <div className="space-y-2 border-t border-slate-200 pt-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <Hammer className="h-3.5 w-3.5" /> Infrastructure
             </div>
-            <div className="grid grid-cols-2 gap-1">
+            <div className="grid grid-cols-2 gap-1.5">
               {BUILDING_LIST.map((bType) => {
                 const bDef = BUILDING_DEFS[bType];
                 const lvl = pState.buildings[bType] ?? 0;
+                const maxOut = lvl >= bDef.maxLevel;
+                const invalidSea = bType === 'navalbase' && !pDef.isCoastal;
+                const queued = pState.productionQueue.some(
+                  (q) => q.kind === 'building' && q.buildingType === bType
+                );
                 const cost = getBuildingCost(bType, lvl);
-                const invalidSea = bType === 'navalbase' && !def.isCoastal;
-                const maxed = lvl >= bDef.maxLevel;
                 const affordable = canAfford(playerNation.resources, cost);
-                const disabled = invalidSea || maxed || !affordable;
+                const disabled = maxOut || invalidSea || queued || !affordable;
                 return (
                   <button
                     key={bType}
                     type="button"
                     disabled={disabled}
-                    onClick={() => onBuild(def.id, bType)}
-                    className={`rounded border px-2 py-1.5 text-left text-[11px] transition-colors ${
-                      !disabled
-                        ? 'border-slate-600/70 bg-slate-800/80 text-slate-100 hover:border-amber-400 cursor-pointer'
-                        : 'border-slate-800 bg-slate-900/50 text-slate-500 cursor-not-allowed'
-                    }`}
+                    onClick={() => onBuild(pDef.id, bType)}
+                    title={bDef.summary}
+                    className="flex flex-col items-start rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-left hover:border-blue-400 disabled:bg-slate-50 disabled:opacity-55 cursor-pointer"
                   >
-                    <div className="flex items-center justify-between font-semibold">
-                      <span>{bDef.short}</span>
-                      <span className="font-mono-nums text-[10px]">L{lvl}</span>
+                    <div className="flex w-full items-center justify-between font-semibold text-slate-900">
+                      <span className="truncate">{bDef.short}</span>
+                      <span className="font-mono-nums text-[10px] text-emerald-700">
+                        Lv.{lvl}
+                      </span>
                     </div>
-                    <div className="font-mono-nums text-[10px] text-slate-400">
-                      {invalidSea ? 'Coastal only' : maxed ? 'Maxed' : `$${cost.funds}`}
+                    <div className="mt-0.5 truncate w-full font-mono-nums text-[10px] text-slate-500">
+                      {invalidSea
+                        ? 'Coastal only'
+                        : queued
+                          ? 'Building...'
+                          : maxOut
+                            ? 'Max level'
+                            : `$${cost.money} · ${cost.supplies}S`}
                     </div>
                   </button>
                 );
               })}
             </div>
           </div>
+        )}
 
-          {/* Strategic Missile Launch Controls */}
-          {siloLvl >= 1 && validMissileTargets.length > 0 && (
-            <div className="rounded border border-amber-400/35 bg-amber-950/20 p-2 space-y-1.5">
-              <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-200">
-                <Flame className="h-3 w-3 text-amber-400" />
-                Missile Silo Lv.{siloLvl}
-              </div>
+        {/* Rally Point */}
+        {isOwned && !pDef.isSea && (
+          <div className="space-y-1.5 border-t border-slate-200 pt-3">
+            <label
+              htmlFor="prov-rally"
+              className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500"
+            >
+              <Flag className="h-3.5 w-3.5" /> Auto-Rally Point
+            </label>
+            <select
+              id="prov-rally"
+              value={pState.rallyProvinceId ?? ''}
+              onChange={(e) => onSetRallyPoint(pDef.id, e.target.value || null)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
+            >
+              <option value="">Station newly produced units here</option>
+              {PROVINCE_DEFS.filter((p) => !p.isSea && p.id !== pDef.id).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Strategic Missiles */}
+        {(isOwned && siloLvl >= 1) || (hasSsbnHere && gameState.gameMode !== 'spectator') ? (
+          <div className="space-y-2 border-t border-slate-200 pt-3">
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <span className="flex items-center gap-1.5">
+                <Rocket className="h-3.5 w-3.5 text-red-600" /> Strategic Missiles
+              </span>
+              <span className="font-mono-nums text-slate-700">
+                {hasSsbnHere ? 'SSBN Launch' : `Silo Lv.${siloLvl}`}
+              </span>
+            </div>
+
+            <select
+              value={missileKind}
+              onChange={(e) => {
+                setMissileKind(e.target.value as MissileKind);
+                setMissileTarget('');
+              }}
+              className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-blue-500"
+            >
+              {MISSILE_KINDS.map((k) => {
+                const mDef = MISSILE_DEFS[k];
+                const techLocked = Boolean(
+                  mDef.requiresTech && !playerNation.tech.unlocked.includes(mDef.requiresTech)
+                );
+                const siloOk =
+                  (hasSsbnHere && Boolean(mDef.allowSubmarineLaunch)) || siloLvl >= mDef.minSiloLevel;
+                return (
+                  <option key={k} value={k} disabled={techLocked || !siloOk}>
+                    {mDef.name} ({mDef.rangeHops} hops)
+                    {techLocked
+                      ? ` — Needs ${TECH_MAP[mDef.requiresTech!]?.name}`
+                      : !siloOk
+                        ? ` — Needs Silo Lv.${mDef.minSiloLevel}`
+                        : ''}
+                  </option>
+                );
+              })}
+            </select>
+
+            <div className="flex items-center gap-1.5">
               <select
-                aria-label="Missile target province"
-                value={effectiveMissileTarget}
+                value={missileTarget}
                 onChange={(e) => setMissileTarget(e.target.value)}
-                className="w-full rounded border border-slate-600 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 outline-none focus:border-amber-400"
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
               >
-                {validMissileTargets.map((t) => (
+                <option value="">Select strike target...</option>
+                {missileTargets.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name} ({getProvinceDistanceHops(provId, t.id)}h)
+                    {t.name} ({getFactionDef(gameState.provinces[t.id]?.owner ?? 'neutral').shortName})
                   </option>
                 ))}
               </select>
-              <div className="grid grid-cols-2 gap-1">
-                <button
-                  type="button"
-                  disabled={!canAfford(playerNation.resources, MISSILE_DEFS.conventional.cost)}
-                  onClick={() => onLaunchMissile(provId, effectiveMissileTarget, 'conventional')}
-                  className="rounded border border-orange-400/50 bg-orange-600/80 px-2 py-1 text-[10px] font-bold text-white hover:bg-orange-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:border-slate-700 cursor-pointer"
-                >
-                  Ballistic (${MISSILE_DEFS.conventional.cost.funds})
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    siloLvl < 2 ||
-                    !hasNuclearTech ||
-                    !canAfford(playerNation.resources, MISSILE_DEFS.nuclear.cost)
-                  }
-                  onClick={() => onLaunchMissile(provId, effectiveMissileTarget, 'nuclear')}
-                  className="rounded border border-yellow-300/60 bg-amber-500 px-2 py-1 text-[10px] font-bold text-slate-950 hover:bg-yellow-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:border-slate-700 cursor-pointer"
-                >
-                  {siloLvl < 2
-                    ? 'Nuke (L2 Silo)'
-                    : !hasNuclearTech
-                      ? 'Nuke (Tech)'
-                      : `Nuclear ($${MISSILE_DEFS.nuclear.cost.funds})`}
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={
+                  !missileTarget ||
+                  !canAfford(playerNation.resources, selectedMissileDef.cost) ||
+                  Boolean(
+                    selectedMissileDef.requiresTech &&
+                      !playerNation.tech.unlocked.includes(selectedMissileDef.requiresTech)
+                  )
+                }
+                onClick={() => missileTarget && onLaunchMissile(pDef.id, missileTarget, missileKind)}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                Launch
+              </button>
             </div>
-          )}
-        </div>
-      )}
+            <div className="font-mono-nums text-[10px] text-slate-500">
+              Cost: ${selectedMissileDef.cost.money ?? 0} · {selectedMissileDef.cost.supplies ?? 0}S ·{' '}
+              {selectedMissileDef.cost.electronics ?? 0}E · {selectedMissileDef.cost.rare ?? 0}R
+            </div>
+          </div>
+        ) : null}
+
+        {!isOwned && !pDef.isSea && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-500 flex items-center gap-1.5">
+            <Shield className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            <span>
+              Controlled by {ownerDef.name}. Capture with Infantry or Mechanized regiments.
+            </span>
+          </div>
+        )}
+      </div>
     </aside>
   );
-}
+};

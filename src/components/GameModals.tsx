@@ -1,60 +1,48 @@
-import { Play, RotateCcw, Trophy } from 'lucide-react';
-import { CampaignStats, GamePhase } from '../game/types';
+import React from 'react';
+import { Award, Play, RotateCcw, Trophy } from 'lucide-react';
+import { getBotStrategy } from '../game/ai';
+import { getFactionDef } from '../game/mapData';
+import { CampaignStats, GameState } from '../game/types';
+import { NationFlag } from './NationFlag';
 
 interface GameModalsProps {
-  phase: GamePhase;
-  endSnapshot: CampaignStats | null;
+  gameState: GameState;
   onResume: () => void;
   onRestart: () => void;
-  onReturnTitle: () => void;
 }
 
-export function GameModals({
-  phase,
-  endSnapshot,
+export const GameModals: React.FC<GameModalsProps> = ({
+  gameState,
   onResume,
   onRestart,
-  onReturnTitle,
-}: GameModalsProps) {
-  if (phase === 'paused') {
+}) => {
+  if (gameState.phase === 'paused') {
     return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Game Paused"
-        className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-4"
-      >
-        <div
-          className="w-full max-w-sm rounded-xl border border-sky-200/30 p-6 text-center shadow-2xl"
-          style={{ backgroundColor: 'rgba(13, 28, 42, 0.97)' }}
-        >
-          <h2 className="font-display text-3xl font-bold tracking-wider text-white">Paused</h2>
-          <p className="mt-1 text-xs text-slate-300">
-            Campaign simulation is held. All orders are saved automatically.
-          </p>
-          <div className="mt-5 flex flex-col gap-2">
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/45 p-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl space-y-4">
+          <div>
+            <h2 className="text-lg font-bold text-slate-950">Simulation Paused</h2>
+            <p className="text-xs text-slate-500">
+              {getFactionDef(gameState.playerFaction).name} · Day {gameState.day}{' '}
+              {String(gameState.hour).padStart(2, '0')}:00 HRS · Seed {gameState.rngSeed}
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
             <button
               type="button"
               onClick={onResume}
-              className="flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-4 py-2.5 font-display text-base font-bold tracking-wide text-slate-950 hover:bg-sky-400 cursor-pointer"
+              className="flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer"
             >
-              <Play className="h-4 w-4 fill-current" />
-              Resume Campaign
+              <Play className="h-4 w-4" />
+              Resume Simulation
             </button>
             <button
               type="button"
               onClick={onRestart}
-              className="flex w-full items-center justify-center gap-2 rounded-md border border-slate-500/60 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 cursor-pointer"
+              className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Restart Campaign
-            </button>
-            <button
-              type="button"
-              onClick={onReturnTitle}
-              className="w-full rounded-md px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
-            >
-              Return to Title
+              <RotateCcw className="h-4 w-4" />
+              Return to Theater Setup
             </button>
           </div>
         </div>
@@ -62,158 +50,95 @@ export function GameModals({
     );
   }
 
-  if (phase === 'gameover' && endSnapshot) {
-    if (endSnapshot.outcome === 'spectator_end') {
-      const standings = endSnapshot.spectatorStandings ?? [];
-      return (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Spectator Match Results"
-          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4"
-        >
-          <div
-            className="w-full max-w-2xl rounded-xl border border-amber-300/50 p-6 text-center shadow-2xl"
-            style={{ backgroundColor: 'rgba(13, 28, 42, 0.98)' }}
-          >
-            <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-amber-950/60 border border-amber-400/40">
-              <Trophy className="h-6 w-6 text-amber-300" />
-            </div>
-            <h2 className="font-display text-3xl font-bold tracking-wider text-white">
-              Spectator Results
-            </h2>
-            <p className="mt-1 text-xs text-amber-200">
-              Winner: <span className="font-bold text-white">{endSnapshot.factionName}</span>{' '}
-              ({(endSnapshot.winnerBotId ?? 'standard').toUpperCase()}) · Day {endSnapshot.daysElapsed}
-            </p>
+  if (gameState.phase === 'gameover' && gameState.endSnapshot) {
+    const snap: CampaignStats = gameState.endSnapshot;
+    const isSpectator = snap.outcome === 'spectator_end';
+    const isVictory = snap.outcome === 'victory';
 
-            <div className="mt-4 max-h-[300px] overflow-y-auto theater-scroll rounded-lg border border-slate-700/80 bg-slate-900/75">
-              <table className="w-full text-left text-xs tabular-nums">
-                <thead className="border-b border-slate-700/80 text-[10px] uppercase text-slate-400">
-                  <tr>
+    return (
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/45 p-4">
+        <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl space-y-5">
+          <div className="flex items-center gap-3">
+            <div
+              className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
+                isVictory || isSpectator
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : 'bg-red-100 text-red-700'
+              }`}
+            >
+              {isVictory || isSpectator ? (
+                <Trophy className="h-6 w-6" />
+              ) : (
+                <Award className="h-6 w-6" />
+              )}
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-slate-950">
+                {isSpectator
+                  ? `Arena Complete · ${getFactionDef(snap.winnerFactionId ?? gameState.playerFaction).name} Wins`
+                  : isVictory
+                    ? 'Theater Victory Achieved'
+                    : 'National Command Lost'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {snap.daysElapsed} days elapsed · {snap.victoryPoints}/{snap.vpTarget} VP ·{' '}
+                {snap.provincesHeld} provinces held
+              </p>
+            </div>
+          </div>
+
+          {snap.spectatorStandings && snap.spectatorStandings.length > 0 && (
+            <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     <th className="px-3 py-2">#</th>
-                    <th className="px-2 py-2">Country</th>
-                    <th className="px-2 py-2">Bot</th>
-                    <th className="px-2 py-2 text-right">VP</th>
-                    <th className="px-2 py-2 text-right">Prov</th>
-                    <th className="px-2 py-2 text-right">K/L</th>
-                    <th className="px-3 py-2 text-right">Nukes</th>
+                    <th className="px-3 py-2">Nation</th>
+                    <th className="px-3 py-2">Bot Leader</th>
+                    <th className="px-3 py-2 text-right">VP</th>
+                    <th className="px-3 py-2 text-right">Provs</th>
+                    <th className="px-3 py-2 text-right">Kills</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/80">
-                  {standings.map((row, idx) => (
-                    <tr
-                      key={row.factionId}
-                      className={idx === 0 ? 'bg-amber-950/30 font-semibold' : ''}
-                    >
-                      <td className="px-3 py-1.5 font-mono-nums text-slate-400">{idx + 1}</td>
-                      <td className="px-2 py-1.5 text-white">{row.factionName}</td>
-                      <td className="px-2 py-1.5 font-mono-nums text-[10px] uppercase text-sky-300">
-                        {row.botId}
+                <tbody className="divide-y divide-slate-200">
+                  {snap.spectatorStandings.map((row, idx) => (
+                    <tr key={row.factionId}>
+                      <td className="px-3 py-2 font-mono-nums font-bold text-slate-500">
+                        {idx + 1}
                       </td>
-                      <td className="px-2 py-1.5 text-right font-mono-nums font-bold text-amber-300">
+                      <td className="px-3 py-2">
+                        <div className="flex items-center gap-2 font-semibold text-slate-900">
+                          <NationFlag factionId={row.factionId} size="xs" />
+                          <span>{row.factionName}</span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">
+                        {getBotStrategy(row.botId).name}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-nums font-bold text-slate-900">
                         {row.vp}
                       </td>
-                      <td className="px-2 py-1.5 text-right font-mono-nums text-slate-200">
+                      <td className="px-3 py-2 text-right font-mono-nums text-slate-600">
                         {row.provinces}
                       </td>
-                      <td className="px-2 py-1.5 text-right font-mono-nums text-slate-300">
-                        {row.destroyed}/{row.lost}
-                      </td>
-                      <td className="px-3 py-1.5 text-right font-mono-nums text-yellow-300">
-                        {row.nukes}
+                      <td className="px-3 py-2 text-right font-mono-nums text-emerald-700">
+                        {row.destroyed}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          )}
 
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                data-start="true"
-                onClick={onRestart}
-                className="flex items-center justify-center gap-2 rounded-md bg-amber-400 px-5 py-2.5 font-display text-base font-bold tracking-wide text-slate-950 hover:bg-amber-300 cursor-pointer"
-              >
-                <RotateCcw className="h-4 w-4" />
-                Run Again
-              </button>
-              <button
-                type="button"
-                onClick={onReturnTitle}
-                className="rounded-md border border-slate-600 bg-slate-800 px-5 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white cursor-pointer"
-              >
-                Return to Title
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    const isVictory = endSnapshot.outcome === 'victory';
-    return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={isVictory ? 'Victory' : 'Defeat'}
-        className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4"
-      >
-        <div
-          className="w-full max-w-md rounded-xl border p-6 text-center shadow-2xl"
-          style={{
-            backgroundColor: 'rgba(13, 28, 42, 0.97)',
-            borderColor: isVictory ? 'rgba(250, 204, 21, 0.55)' : 'rgba(248, 113, 113, 0.55)',
-          }}
-        >
-          <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-slate-800">
-            <Trophy className={`h-6 w-6 ${isVictory ? 'text-amber-300' : 'text-red-400'}`} />
-          </div>
-          <h2 className="font-display text-4xl font-bold tracking-wider text-white">
-            {isVictory ? 'Global Victory' : 'Command Lost'}
-          </h2>
-          <p className="mt-1 text-xs text-slate-300">
-            {endSnapshot.commanderName} · {endSnapshot.factionName}
-          </p>
-
-          <div className="mt-5 grid grid-cols-3 gap-2 rounded-lg border border-slate-700/80 bg-slate-900/70 p-3 tabular-nums">
-            <div>
-              <div className="text-[10px] text-slate-400">Victory Pts</div>
-              <div className="font-mono-nums text-lg font-bold text-amber-300">
-                {endSnapshot.victoryPoints}/{endSnapshot.vpTarget}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] text-slate-400">Days</div>
-              <div className="font-mono-nums text-lg font-bold text-white">
-                {endSnapshot.daysElapsed}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] text-slate-400">Destroyed</div>
-              <div className="font-mono-nums text-lg font-bold text-sky-300">
-                {endSnapshot.unitsDestroyed}
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-5 flex flex-col gap-2">
+          <div className="flex justify-end">
             <button
               type="button"
-              data-start="true"
               onClick={onRestart}
-              className="flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-4 py-2.5 font-display text-base font-bold tracking-wide text-slate-950 hover:bg-sky-400 cursor-pointer"
+              className="flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
-              Play Again
-            </button>
-            <button
-              type="button"
-              onClick={onReturnTitle}
-              className="w-full rounded-md px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
-            >
-              Return to Title
+              New Campaign / Match
             </button>
           </div>
         </div>
@@ -222,4 +147,4 @@ export function GameModals({
   }
 
   return null;
-}
+};

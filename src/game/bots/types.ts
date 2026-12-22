@@ -1,4 +1,16 @@
-import { BotStrategyId, BuildingType, DiplomaticStatus, FactionId, Resources, TechState, UnitType } from '../types';
+import {
+  BotStrategyId,
+  BuildingType,
+  DiplomaticStatus,
+  FactionId,
+  LoadoutId,
+  MarketState,
+  MissileKind,
+  Resources,
+  TechState,
+  TradeableResourceKey,
+  UnitType,
+} from '../types';
 
 export type { BotStrategyId };
 
@@ -12,7 +24,10 @@ export interface AiAction {
     | 'officer'
     | 'assign_officer'
     | 'diplomacy'
-    | 'tribute';
+    | 'tribute'
+    | 'market_buy'
+    | 'market_sell'
+    | 'loadout';
   factionId: FactionId;
   provinceId?: string;
   unitType?: UnitType;
@@ -20,19 +35,25 @@ export interface AiAction {
   unitId?: string;
   targetProvinceId?: string;
   techId?: string;
-  missileKind?: 'conventional' | 'nuclear';
+  missileKind?: MissileKind;
   officerId?: string;
   targetFactionId?: FactionId;
   diplomacyStatus?: DiplomaticStatus;
+  marketResource?: TradeableResourceKey;
+  marketAmount?: number;
+  loadout?: LoadoutId;
 }
 
 export interface PerceivedUnit {
   id: string;
+  name: string;
   type: UnitType;
   owner: FactionId;
   provinceId: string;
   hp: number;
   maxHp: number;
+  size: number;
+  loadout: LoadoutId;
   toProvinceId: string | null;
   vetRank: number;
 }
@@ -93,7 +114,11 @@ export interface BotMemory {
   activePlan: BotCampaignPlan;
 }
 
-export interface CountryPerception {
+/**
+ * Strictly Fog-of-War filtered view of the theater exposed to a bot.
+ * Contains ZERO references to GameState, hidden units, rival resources, or BotMemory.
+ */
+export interface CountryView {
   factionId: FactionId;
   day: number;
   hour: number;
@@ -101,6 +126,7 @@ export interface CountryPerception {
   doctrine: 'expansionist' | 'naval' | 'fortified';
   vpTarget: number;
   resources: Resources;
+  market: MarketState;
   tech: TechState;
   diplomacy: Record<FactionId, DiplomaticStatus>;
   relations: Record<FactionId, number>;
@@ -109,11 +135,21 @@ export interface CountryPerception {
   visibleProvinceIds: Set<string>;
   provinces: Record<string, PerceivedProvince>;
   ownUnits: PerceivedUnit[];
-  /** ONLY hostile or non-friendly units located inside visibleProvinceIds. */
   visibleEnemyUnits: PerceivedUnit[];
-  /** Friendly/coalition allied units currently visible. */
   visibleAllyUnits: PerceivedUnit[];
+}
+
+/** Legacy alias pairing CountryView + BotMemory for strategy helper functions */
+export interface CountryPerception extends CountryView {
   memory: BotMemory;
+}
+
+export interface CountryBot {
+  id: BotStrategyId;
+  name: string;
+  sourceLabel: string;
+  summary: string;
+  decide(view: CountryView, memory: BotMemory, rng: () => number): AiAction[];
 }
 
 export interface BotStrategy {
@@ -121,6 +157,7 @@ export interface BotStrategy {
   name: string;
   sourceLabel: string;
   summary: string;
+  useCampaignPlanner?: boolean;
   pickResearch(perception: CountryPerception, rng: () => number): string | null;
   pickBuild(perception: CountryPerception, rng: () => number): { provinceId: string; buildingType: BuildingType } | null;
   pickRecruit(perception: CountryPerception, rng: () => number): { provinceId: string; unitType: UnitType } | null;
@@ -128,7 +165,7 @@ export interface BotStrategy {
   pickMissile?(
     perception: CountryPerception,
     rng: () => number
-  ): { fromProvinceId: string; targetProvinceId: string; kind: 'conventional' | 'nuclear' } | null;
+  ): { fromProvinceId: string; targetProvinceId: string; kind: MissileKind } | null;
   pickOfficer?(
     perception: CountryPerception,
     rng: () => number
@@ -145,4 +182,12 @@ export interface BotStrategy {
     perception: CountryPerception,
     rng: () => number
   ): { targetFactionId: FactionId } | null;
+  pickMarketTrade?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { kind: 'market_buy' | 'market_sell'; resource: TradeableResourceKey; amount: number } | null;
+  pickLoadout?(
+    perception: CountryPerception,
+    rng: () => number
+  ): { unitId: string; loadout: LoadoutId } | null;
 }

@@ -12,16 +12,19 @@ import {
   getOwnProvinces,
   isHostilePerceived,
   pickBestMissileStrike,
+  pickSmartLoadout,
+  pickSmartMarketTrade,
   pickSmartOfficerAssignment,
   pickSmartTribute,
 } from './aiCore';
-import { BotStrategy, BotStrategyId, CountryPerception } from './types';
+import { BotStrategy, BotStrategyId } from './types';
 
 interface ProfileSpec {
   id: BotStrategyId;
   name: string;
   sourceLabel: string;
   summary: string;
+  useCampaignPlanner?: boolean;
   researchOrder: string[];
   contactGatedDefense?: boolean;
   counterTech?: boolean;
@@ -44,12 +47,13 @@ interface ProfileSpec {
   spreadRoutes?: boolean;
   deadlockBreaker?: boolean;
   jitter: number;
-  /** Grand-strategy WW3 extensions faithfully preserving each bot's core motive */
   missilePolicy: 'none' | 'defensive_conv' | 'surgical_conv' | 'nuclear_siege' | 'nuclear_blitz';
-  missileReserveFunds: number;
+  missileReserveMoney: number;
   officerOrder: string[];
-  officerMinFunds: number;
+  officerMinMoney: number;
   diplomacyStyle: 'none' | 'peacekeeper' | 'opportunist' | 'warmonger';
+  marketReserveMoney?: number;
+  loadoutEnabled?: boolean;
 }
 
 function createProfileStrategy(spec: ProfileSpec): BotStrategy {
@@ -58,16 +62,17 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
     name: spec.name,
     sourceLabel: spec.sourceLabel,
     summary: spec.summary,
+    useCampaignPlanner: spec.useCampaignPlanner,
 
     pickResearch(perception) {
-      if (perception.tech.activeId) return null;
+      if (perception.tech.activeSlots.length >= 2) return null;
 
       const order: string[] = [];
       if (
         spec.contactGatedDefense &&
         (perception.memory.combatPressure >= 1.2 || perception.visibleEnemyUnits.length > 0)
       ) {
-        order.push('defense_1', 'armor_1', 'defense_2');
+        order.push('inf_national_guard', 'sup_mobile_aa', 'arm_mbt', 'sup_mobile_sam');
       }
       if (spec.counterTech) {
         let enemyArmor = 0;
@@ -75,13 +80,13 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
         let enemySea = 0;
         for (const u of Object.values(perception.memory.enemySightings)) {
           if (!isHostilePerceived(perception, u.owner)) continue;
-          if (u.type === 'tank' || u.type === 'artillery') enemyArmor += 1;
-          if (u.type === 'fighter' || u.type === 'bomber') enemyAir += 1;
-          if (u.type === 'cruiser' || u.type === 'submarine') enemySea += 1;
+          if (u.type === 'tank' || u.type === 'artillery' || u.type === 'mechanized') enemyArmor += 1;
+          if (u.type === 'fighter' || u.type === 'bomber' || u.type === 'attack_heli') enemyAir += 1;
+          if (u.type === 'cruiser' || u.type === 'submarine' || u.type === 'corvette') enemySea += 1;
         }
-        if (enemyAir >= 1) order.push('air_1', 'air_2');
-        if (enemySea >= 1) order.push('naval_1', 'naval_2');
-        if (enemyArmor >= 2) order.push('armor_1', 'armor_2');
+        if (enemyAir >= 1) order.push('ftr_air_sup', 'sup_mobile_aa', 'sup_mobile_sam');
+        if (enemySea >= 1) order.push('nav_patrol', 'sub_attack', 'nav_corvette');
+        if (enemyArmor >= 2) order.push('arm_mbt', 'arm_td', 'sup_towed_arty');
       }
       order.push(...spec.researchOrder);
 
@@ -100,7 +105,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
         (a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue
       );
 
-      // Early economy ramp (industry before military for ROI/economy-first bots)
       if (spec.industryRampTarget > 0) {
         for (const p of sorted) {
           if (
@@ -122,7 +126,7 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
       };
 
       const sawEnemyAir = Object.values(perception.memory.enemySightings).some(
-        (s) => isHostilePerceived(perception, s.owner) && (s.type === 'fighter' || s.type === 'bomber')
+        (s) => isHostilePerceived(perception, s.owner) && (s.type === 'fighter' || s.type === 'bomber' || s.type === 'attack_heli')
       );
 
       const frontline = sorted.filter((p) => isFrontline(p.id) || p.underAttack);
@@ -154,8 +158,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
         .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
       if (ownProvs.length === 0) return null;
 
-      // No artificial unit cap: limited only by economy, resources, manpower, and production queues
-
       const chosenProv = rng() < 0.72 ? ownProvs[0] : ownProvs[Math.floor(rng() * ownProvs.length)];
 
       if (spec.fixedCycle) {
@@ -184,7 +186,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
       const ownProvs = getOwnProvinces(perception);
       const capital = ownProvs.find((p) => p.isCapital) ?? ownProvs[0];
 
-      // Optional army-latch switch before full-theater capital siege
       let latchOpen = true;
       if (spec.armyLatchMin !== null) {
         const totalOwn = estimateForceStrength(perception.ownUnits);
@@ -217,7 +218,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
         const localEnemies = getHostileUnitsInProvince(perception, unit.provinceId);
         const localAllies = perception.ownUnits.filter((u) => u.provinceId === unit.provinceId);
 
-        // 1. Low-HP retreat to safe fortified hub
         if (
           spec.retreatHpThreshold > 0 &&
           unit.hp / Math.max(1, unit.maxHp) < spec.retreatHpThreshold &&
@@ -235,10 +235,8 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
           }
         }
 
-        // Stay engaged in active battle
         if (localEnemies.length > 0) continue;
 
-        // 2. Danger-radius homeland & capital defense
         if (spec.dangerRadiusHops > 0 && threatenedProvs.length > 0 && domain === 'land') {
           const rescue = findShortestDomainTarget(
             unit.provinceId,
@@ -255,7 +253,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
         if (neighbors.length === 0) continue;
 
         if (!latchOpen) {
-          // Pre-latch: scoop uncontested provinces or rally near capital
           const freeTarget = neighbors.find((nId) => {
             const np = perception.provinces[nId];
             if (!np || np.isSea) return false;
@@ -313,7 +310,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
                   np.vpValue * 1.9 +
                   (np.isCapital ? spec.capitalFocusBonus : 0) +
                   Math.min(25, odds * 10);
-                // Exploit bomb/nuke-weakened low-morale enemy provinces
                 if (spec.preferLowMorale && np.moralePct !== null && np.moralePct < 80) {
                   score += (100 - np.moralePct) * 0.45;
                 }
@@ -345,7 +341,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
           continue;
         }
 
-        // 3. Deadlock breaker / frontier rally toward enemy capitals
         if (spec.deadlockBreaker && domain === 'land' && enemyTargets.length > 0) {
           const nearest = findShortestDomainTarget(
             unit.provinceId,
@@ -371,12 +366,12 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
       }
       const preferNuclear =
         spec.missilePolicy === 'nuclear_siege' || spec.missilePolicy === 'nuclear_blitz';
-      return pickBestMissileStrike(perception, preferNuclear, spec.missileReserveFunds);
+      return pickBestMissileStrike(perception, preferNuclear, spec.missileReserveMoney);
     },
 
     pickOfficer(perception) {
       if (spec.officerOrder.length === 0) return null;
-      if (perception.resources.funds < spec.officerMinFunds) return null;
+      if (perception.resources.money < spec.officerMinMoney) return null;
       const hub = getOwnProvinces(perception).sort(
         (a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue
       )[0];
@@ -417,7 +412,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
           if (truce && truce.rel > -60) return { targetFactionId: truce.fid, status: 'peace' };
         }
         if (wars.length === 0 && perception.ownUnits.length >= 5) {
-          // Pick an adjacent visible rival that looks outnumbered
           const ownStr = estimateForceStrength(perception.ownUnits);
           const candidate = Object.entries(perception.diplomacy)
             .filter(([, s]) => s === 'peace')
@@ -432,7 +426,6 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
         return null;
       }
 
-      // warmonger: immediately escalates hostile peace borders if not already juggling 2+ wars
       if (wars.length < 2) {
         const hostilePeace = Object.entries(perception.diplomacy)
           .filter(([, s]) => s === 'peace')
@@ -447,12 +440,22 @@ function createProfileStrategy(spec: ProfileSpec): BotStrategy {
 
     pickTribute(perception) {
       if (spec.diplomacyStyle !== 'peacekeeper' && spec.diplomacyStyle !== 'opportunist') return null;
-      return pickSmartTribute(perception, spec.diplomacyStyle === 'peacekeeper' ? 320 : 440);
+      return pickSmartTribute(perception, spec.diplomacyStyle === 'peacekeeper' ? 620 : 760);
     },
 
     pickAssignOfficer(perception) {
       if (spec.officerOrder.length === 0) return null;
       return pickSmartOfficerAssignment(perception);
+    },
+
+    pickMarketTrade(perception) {
+      if (!spec.marketReserveMoney) return null;
+      return pickSmartMarketTrade(perception, spec.marketReserveMoney);
+    },
+
+    pickLoadout(perception) {
+      if (!spec.loadoutEnabled) return null;
+      return pickSmartLoadout(perception);
     },
   };
 }
@@ -465,15 +468,15 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'Apex Eliminator: combat-tech parity, SAM/AA counter-air, strategic nuclear capital siege, thunderhead/long-bow officers, and opportunistic diplomacy.',
-    researchOrder: ['armor_1', 'air_1', 'defense_1', 'armor_2', 'air_2', 'nuclear_1', 'defense_2', 'naval_1', 'naval_2'],
+    researchOrder: ['arm_mbt', 'ftr_air_sup', 'inf_national_guard', 'sup_mobile_aa', 'arm_veteran', 'ftr_veteran', 'msl_guided', 'msl_chemical', 'msl_nuclear', 'nav_corvette', 'sub_attack', 'loadout_medical'],
     contactGatedDefense: true,
     counterTech: true,
-    buildOrder: ['industry', 'silo', 'airbase', 'antiair', 'fort', 'navalbase'],
+    buildOrder: ['industry', 'army_base', 'silo', 'airbase', 'antiair', 'fort', 'recruiting', 'navalbase'],
     frontlineBuild: 'fort',
     industryRampTarget: 2,
     buildChance: 0.88,
     frontlinePressureThreshold: 1.4,
-    recruitOrder: ['tank', 'artillery', 'fighter', 'sam', 'bomber', 'infantry', 'submarine', 'cruiser'],
+    recruitOrder: ['tank', 'artillery', 'mechanized', 'fighter', 'sam', 'bomber', 'infantry', 'submarine', 'cruiser'],
     oddsThreshold: 0.92,
     retreatHpThreshold: 0.28,
     armyLatchMin: null,
@@ -486,10 +489,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 4,
     missilePolicy: 'nuclear_siege',
-    missileReserveFunds: 220,
+    missileReserveMoney: 420,
     officerOrder: ['thunderhead', 'long_bow', 'skywarden', 'iron_bastion'],
-    officerMinFunds: 380,
+    officerMinMoney: 760,
     diplomacyStyle: 'opportunist',
+    marketReserveMoney: 520,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'legend',
@@ -497,14 +502,14 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'Eliminator hunter-killer squads targeting enemy capitals with adaptive ROI economy, silos, and surgical missile strikes.',
-    researchOrder: ['armor_1', 'defense_1', 'air_1', 'armor_2', 'nuclear_1', 'naval_1', 'air_2', 'defense_2'],
+    researchOrder: ['arm_mbt', 'inf_motorized', 'ftr_air_sup', 'arm_td', 'msl_guided', 'msl_chemical', 'msl_nuclear', 'nav_corvette', 'sup_mobile_aa'],
     counterTech: true,
-    buildOrder: ['industry', 'silo', 'airbase', 'fort', 'navalbase'],
+    buildOrder: ['industry', 'army_base', 'silo', 'airbase', 'fort', 'navalbase'],
     frontlineBuild: 'fort',
     industryRampTarget: 1,
     buildChance: 0.74,
     frontlinePressureThreshold: 1.8,
-    recruitOrder: ['tank', 'artillery', 'fighter', 'bomber', 'infantry', 'submarine', 'cruiser'],
+    recruitOrder: ['tank', 'artillery', 'fighter', 'bomber', 'mechanized', 'infantry', 'submarine', 'cruiser'],
     oddsThreshold: 0.9,
     retreatHpThreshold: 0.25,
     armyLatchMin: null,
@@ -516,10 +521,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 6,
     missilePolicy: 'nuclear_siege',
-    missileReserveFunds: 260,
+    missileReserveMoney: 480,
     officerOrder: ['long_bow', 'thunderhead', 'logistics_arc'],
-    officerMinFunds: 420,
+    officerMinMoney: 820,
     diplomacyStyle: 'opportunist',
+    marketReserveMoney: 560,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'legend_2',
@@ -527,12 +534,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'Weak-prey hunter: exploits outnumbered stacks and low-morale provinces, retreats early, and funnels gains into economy & armor upgrades.',
-    researchOrder: ['armor_1', 'air_1', 'defense_1', 'naval_1', 'armor_2', 'air_2'],
-    buildOrder: ['industry', 'fort', 'airbase', 'antiair', 'navalbase'],
+    researchOrder: ['arm_mbt', 'ftr_air_sup', 'inf_national_guard', 'nav_patrol', 'arm_veteran', 'ftr_veteran', 'loadout_medical'],
+    buildOrder: ['industry', 'army_base', 'fort', 'airbase', 'antiair', 'navalbase'],
     industryRampTarget: 2,
     buildChance: 0.7,
     frontlinePressureThreshold: 1.6,
-    recruitOrder: ['tank', 'artillery', 'infantry', 'fighter', 'bomber', 'submarine', 'cruiser'],
+    recruitOrder: ['tank', 'artillery', 'mechanized', 'infantry', 'fighter', 'bomber', 'submarine', 'cruiser'],
     oddsThreshold: 1.04,
     retreatHpThreshold: 0.34,
     armyLatchMin: null,
@@ -545,10 +552,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 5,
     missilePolicy: 'surgical_conv',
-    missileReserveFunds: 280,
+    missileReserveMoney: 500,
     officerOrder: ['logistics_arc', 'thunderhead', 'iron_bastion'],
-    officerMinFunds: 420,
+    officerMinMoney: 820,
     diplomacyStyle: 'opportunist',
+    marketReserveMoney: 600,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'conquest_heuristic',
@@ -556,13 +565,13 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'ROI-gated economy expansion, frontline forts & AA defense, conflict-free spreading, peace-minded diplomacy, and deadlock breaker pushes.',
-    researchOrder: ['defense_1', 'armor_1', 'air_1', 'defense_2', 'armor_2', 'naval_1'],
-    buildOrder: ['industry', 'fort', 'antiair', 'airbase', 'navalbase'],
+    researchOrder: ['inf_national_guard', 'arm_mbt', 'sup_mobile_aa', 'ftr_air_sup', 'sup_mobile_sam', 'arm_veteran', 'nav_patrol'],
+    buildOrder: ['industry', 'recruiting', 'fort', 'antiair', 'army_base', 'airbase', 'navalbase'],
     frontlineBuild: 'fort',
     industryRampTarget: 2,
     buildChance: 0.62,
     frontlinePressureThreshold: 1.5,
-    recruitOrder: ['infantry', 'tank', 'artillery', 'sam', 'fighter', 'bomber', 'cruiser'],
+    recruitOrder: ['infantry', 'mechanized', 'tank', 'artillery', 'sam', 'fighter', 'bomber', 'cruiser'],
     oddsThreshold: 1.0,
     retreatHpThreshold: 0.3,
     armyLatchMin: null,
@@ -574,10 +583,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 7,
     missilePolicy: 'defensive_conv',
-    missileReserveFunds: 320,
+    missileReserveMoney: 580,
     officerOrder: ['logistics_arc', 'iron_bastion', 'skywarden'],
-    officerMinFunds: 440,
+    officerMinMoney: 840,
     diplomacyStyle: 'peacekeeper',
+    marketReserveMoney: 640,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'starter_python_plus',
@@ -585,9 +596,9 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'Contact-gated defense & armor upgrades once enemies enter sight, simple focus-fire, and defensive sector officer.',
-    researchOrder: ['armor_1', 'defense_1', 'air_1', 'armor_2'],
+    researchOrder: ['arm_mbt', 'inf_motorized', 'ftr_air_sup', 'arm_td'],
     contactGatedDefense: true,
-    buildOrder: ['industry', 'fort', 'antiair', 'airbase'],
+    buildOrder: ['industry', 'army_base', 'fort', 'antiair', 'airbase'],
     industryRampTarget: 1,
     buildChance: 0.45,
     frontlinePressureThreshold: 2.0,
@@ -601,9 +612,9 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     aggressionBonus: 46,
     jitter: 8,
     missilePolicy: 'none',
-    missileReserveFunds: 400,
+    missileReserveMoney: 900,
     officerOrder: ['iron_bastion'],
-    officerMinFunds: 460,
+    officerMinMoney: 900,
     diplomacyStyle: 'none',
   }),
   createProfileStrategy({
@@ -612,8 +623,9 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'Fixed 6-unit spawn cycle, periodic border scouting, and steady baseline expansion.',
-    researchOrder: ['defense_1', 'armor_1', 'air_1', 'naval_1'],
-    buildOrder: ['industry', 'fort', 'airbase', 'navalbase'],
+    useCampaignPlanner: false,
+    researchOrder: ['inf_national_guard', 'arm_mbt', 'ftr_air_sup', 'nav_patrol'],
+    buildOrder: ['industry', 'army_base', 'fort', 'airbase', 'navalbase'],
     industryRampTarget: 1,
     buildChance: 0.35,
     frontlinePressureThreshold: 2.2,
@@ -628,9 +640,9 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     aggressionBonus: 40,
     jitter: 12,
     missilePolicy: 'none',
-    missileReserveFunds: 500,
+    missileReserveMoney: 9999,
     officerOrder: [],
-    officerMinFunds: 9999,
+    officerMinMoney: 9999,
     diplomacyStyle: 'none',
   }),
   createProfileStrategy({
@@ -639,8 +651,9 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / MAHARGHYA',
     summary:
       'Direct infantry/tank rush toward nearest uncontested provinces and adjacent skirmishes with zero diplomacy or missile delays.',
-    researchOrder: ['armor_1', 'defense_1', 'air_1'],
-    buildOrder: ['industry', 'fort'],
+    useCampaignPlanner: false,
+    researchOrder: ['arm_mbt', 'inf_motorized', 'ftr_air_sup'],
+    buildOrder: ['army_base', 'industry', 'fort'],
     industryRampTarget: 0,
     buildChance: 0.25,
     frontlinePressureThreshold: 2.5,
@@ -655,9 +668,9 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 14,
     missilePolicy: 'none',
-    missileReserveFunds: 9999,
+    missileReserveMoney: 9999,
     officerOrder: [],
-    officerMinFunds: 9999,
+    officerMinMoney: 9999,
     diplomacyStyle: 'none',
   }),
 
@@ -668,13 +681,13 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / KULDEEP',
     summary:
       'Scripted industry-to-silo build ramp, army-latch switch, coordinated nuclear capital siege, and artillery/missile officer.',
-    researchOrder: ['defense_1', 'armor_1', 'air_1', 'armor_2', 'nuclear_1', 'air_2', 'defense_2', 'naval_1'],
-    buildOrder: ['industry', 'silo', 'airbase', 'antiair', 'fort', 'navalbase'],
+    researchOrder: ['inf_national_guard', 'arm_mbt', 'ftr_air_sup', 'arm_veteran', 'msl_guided', 'msl_chemical', 'msl_nuclear', 'ftr_veteran', 'nav_corvette'],
+    buildOrder: ['industry', 'army_base', 'silo', 'airbase', 'antiair', 'fort', 'navalbase'],
     frontlineBuild: 'fort',
     industryRampTarget: 2,
     buildChance: 0.88,
     frontlinePressureThreshold: 1.5,
-    recruitOrder: ['infantry', 'tank', 'artillery', 'tank', 'fighter', 'artillery', 'bomber'],
+    recruitOrder: ['infantry', 'tank', 'artillery', 'mechanized', 'fighter', 'artillery', 'bomber'],
     fixedCycle: true,
     oddsThreshold: 0.95,
     retreatHpThreshold: 0.26,
@@ -688,10 +701,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 5,
     missilePolicy: 'nuclear_siege',
-    missileReserveFunds: 220,
+    missileReserveMoney: 420,
     officerOrder: ['long_bow', 'logistics_arc', 'thunderhead'],
-    officerMinFunds: 390,
+    officerMinMoney: 760,
     diplomacyStyle: 'opportunist',
+    marketReserveMoney: 560,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'omni_bot',
@@ -699,13 +714,13 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / KULDEEP',
     summary:
       'Balanced survival, economy-first priority, anti-air & fort shields, defensive strikes, and coalition-friendly diplomacy.',
-    researchOrder: ['defense_1', 'armor_1', 'air_1', 'naval_1', 'defense_2', 'armor_2'],
+    researchOrder: ['inf_national_guard', 'arm_mbt', 'sup_mobile_aa', 'ftr_air_sup', 'nav_patrol', 'sup_mobile_sam', 'arm_veteran'],
     contactGatedDefense: true,
-    buildOrder: ['industry', 'antiair', 'fort', 'airbase', 'navalbase', 'silo'],
+    buildOrder: ['industry', 'recruiting', 'antiair', 'fort', 'army_base', 'airbase', 'navalbase', 'silo'],
     industryRampTarget: 2,
     buildChance: 0.65,
     frontlinePressureThreshold: 1.4,
-    recruitOrder: ['infantry', 'tank', 'artillery', 'sam', 'fighter', 'bomber', 'cruiser'],
+    recruitOrder: ['infantry', 'mechanized', 'tank', 'artillery', 'sam', 'fighter', 'bomber', 'cruiser'],
     oddsThreshold: 1.0,
     retreatHpThreshold: 0.3,
     armyLatchMin: null,
@@ -715,10 +730,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     aggressionBonus: 50,
     jitter: 6,
     missilePolicy: 'defensive_conv',
-    missileReserveFunds: 320,
+    missileReserveMoney: 580,
     officerOrder: ['logistics_arc', 'skywarden', 'iron_bastion'],
-    officerMinFunds: 420,
+    officerMinMoney: 820,
     diplomacyStyle: 'peacekeeper',
+    marketReserveMoney: 620,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'killer_bot',
@@ -726,12 +743,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / KULDEEP',
     summary:
       'Relentless blitzkrieg aggression: weapon/air/nuclear rush, war escalation, missile silos, and zero retreat.',
-    researchOrder: ['armor_1', 'armor_2', 'air_1', 'nuclear_1', 'air_2', 'naval_1', 'defense_1'],
-    buildOrder: ['silo', 'airbase', 'industry', 'fort', 'navalbase'],
+    researchOrder: ['arm_mbt', 'arm_td', 'arm_veteran', 'ftr_air_sup', 'msl_guided', 'msl_chemical', 'msl_nuclear', 'nav_patrol', 'inf_motorized'],
+    buildOrder: ['army_base', 'silo', 'airbase', 'industry', 'fort', 'navalbase'],
     industryRampTarget: 0,
     buildChance: 0.62,
     frontlinePressureThreshold: 3.0,
-    recruitOrder: ['tank', 'tank', 'artillery', 'fighter', 'bomber', 'infantry', 'submarine'],
+    recruitOrder: ['tank', 'tank', 'artillery', 'mechanized', 'fighter', 'bomber', 'infantry', 'submarine'],
     oddsThreshold: 0.66,
     retreatHpThreshold: 0,
     armyLatchMin: null,
@@ -743,10 +760,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 5,
     missilePolicy: 'nuclear_blitz',
-    missileReserveFunds: 100,
+    missileReserveMoney: 220,
     officerOrder: ['thunderhead', 'long_bow'],
-    officerMinFunds: 360,
+    officerMinMoney: 700,
     diplomacyStyle: 'warmonger',
+    marketReserveMoney: 480,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'killer_bot_2',
@@ -754,14 +773,14 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / KULDEEP',
     summary:
       'Economy-first hunter: scores contested VP hubs, flees bad fights, ambushes weakened low-morale capitals with surgical missile strikes.',
-    researchOrder: ['defense_1', 'armor_1', 'air_1', 'armor_2', 'defense_2', 'naval_1', 'nuclear_1'],
+    researchOrder: ['inf_national_guard', 'arm_mbt', 'ftr_air_sup', 'arm_veteran', 'sup_mobile_aa', 'nav_patrol', 'msl_guided'],
     counterTech: true,
-    buildOrder: ['industry', 'silo', 'fort', 'airbase', 'antiair', 'navalbase'],
+    buildOrder: ['industry', 'army_base', 'silo', 'fort', 'airbase', 'antiair', 'navalbase'],
     frontlineBuild: 'fort',
     industryRampTarget: 2,
     buildChance: 0.74,
     frontlinePressureThreshold: 1.7,
-    recruitOrder: ['tank', 'artillery', 'fighter', 'bomber', 'infantry', 'submarine', 'cruiser'],
+    recruitOrder: ['tank', 'artillery', 'mechanized', 'fighter', 'bomber', 'infantry', 'submarine', 'cruiser'],
     oddsThreshold: 0.9,
     retreatHpThreshold: 0.35,
     armyLatchMin: null,
@@ -774,10 +793,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 5,
     missilePolicy: 'surgical_conv',
-    missileReserveFunds: 240,
+    missileReserveMoney: 460,
     officerOrder: ['thunderhead', 'logistics_arc', 'long_bow'],
-    officerMinFunds: 400,
+    officerMinMoney: 780,
     diplomacyStyle: 'opportunist',
+    marketReserveMoney: 540,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'uno_v3',
@@ -785,8 +806,8 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / KULDEEP',
     summary:
       'Conflict-free routing that spreads units across fronts, army-first economy, lethal focus fire, and disciplined war declarations.',
-    researchOrder: ['armor_1', 'air_1', 'armor_2', 'defense_1', 'air_2'],
-    buildOrder: ['industry', 'airbase', 'silo', 'fort', 'navalbase'],
+    researchOrder: ['arm_mbt', 'ftr_air_sup', 'arm_veteran', 'inf_motorized', 'ftr_veteran'],
+    buildOrder: ['army_base', 'industry', 'airbase', 'silo', 'fort', 'navalbase'],
     industryRampTarget: 1,
     buildChance: 0.65,
     frontlinePressureThreshold: 2.0,
@@ -802,10 +823,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 4,
     missilePolicy: 'surgical_conv',
-    missileReserveFunds: 260,
+    missileReserveMoney: 480,
     officerOrder: ['thunderhead', 'iron_bastion'],
-    officerMinFunds: 420,
+    officerMinMoney: 800,
     diplomacyStyle: 'opportunist',
+    marketReserveMoney: 580,
+    loadoutEnabled: true,
   }),
   createProfileStrategy({
     id: 'uno_v4',
@@ -813,12 +836,12 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     sourceLabel: 'GAME-BOT-IIT-MADRAS / KULDEEP',
     summary:
       'Map-aware cost/fort routing, balanced air/naval projection, industry ramp, AA defense, and coordinated frontier relay pushes.',
-    researchOrder: ['defense_1', 'armor_1', 'air_1', 'naval_1', 'armor_2', 'air_2', 'nuclear_1'],
-    buildOrder: ['industry', 'airbase', 'navalbase', 'antiair', 'silo', 'fort'],
+    researchOrder: ['inf_national_guard', 'arm_mbt', 'ftr_air_sup', 'nav_patrol', 'nav_corvette', 'arm_veteran', 'ftr_veteran', 'msl_guided'],
+    buildOrder: ['industry', 'army_base', 'airbase', 'navalbase', 'antiair', 'silo', 'fort'],
     industryRampTarget: 2,
     buildChance: 0.75,
     frontlinePressureThreshold: 1.8,
-    recruitOrder: ['infantry', 'tank', 'artillery', 'fighter', 'bomber', 'submarine', 'cruiser'],
+    recruitOrder: ['infantry', 'tank', 'artillery', 'fighter', 'bomber', 'submarine', 'corvette', 'cruiser'],
     oddsThreshold: 0.98,
     retreatHpThreshold: 0.28,
     armyLatchMin: 5,
@@ -831,9 +854,11 @@ export const ALL_EXTRA_BOT_STRATEGIES: BotStrategy[] = [
     deadlockBreaker: true,
     jitter: 5,
     missilePolicy: 'surgical_conv',
-    missileReserveFunds: 260,
+    missileReserveMoney: 480,
     officerOrder: ['skywarden', 'silent_current', 'logistics_arc'],
-    officerMinFunds: 400,
+    officerMinMoney: 780,
     diplomacyStyle: 'peacekeeper',
+    marketReserveMoney: 560,
+    loadoutEnabled: true,
   }),
 ];

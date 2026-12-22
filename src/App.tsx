@@ -1,27 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DEFAULT_BOT_ASSIGNMENTS, getBotStrategy } from './game/ai';
+import { DEFAULT_BOT_ASSIGNMENTS } from './game/ai';
 import { tacticalAudio } from './game/audio';
 import {
   assignOfficer,
+  buyMarketResource,
   clearCampaignSave,
   createInitialGameState,
+  issueAttackOrder,
   issueMoveOrder,
   issueStackMoveOrder,
   launchMissile,
   loadCampaign,
   recruitOfficer,
   saveCampaign,
+  sellMarketResource,
   sendTribute,
+  setArmyLoadout,
   setDiplomacy,
+  setProvinceRallyPoint,
+  splitArmy,
   startBuilding,
   startRecruiting,
   startResearch,
   stepSimulation,
+  toggleArmyBoost,
 } from './game/engine';
 import {
   ARENA_LIST,
   DEFAULT_ARENA_ID,
   DEFAULT_PLAYER_FACTION,
+  INTEL_CORPUS,
   PLAYABLE_FACTIONS,
   PROVINCE_DEFS,
   PROVINCE_MAP,
@@ -36,14 +44,18 @@ import {
   GameMode,
   GameSpeed,
   GameState,
+  LoadoutId,
   MissileKind,
+  TradeableResourceKey,
   UnitType,
 } from './game/types';
+import { AdminModal } from './components/AdminModal';
+import { ArmyBar } from './components/ArmyBar';
 import { CommandDrawers } from './components/CommandDrawers';
 import { GameModals } from './components/GameModals';
-import { GoogleTheaterMap } from './components/GoogleTheaterMap';
-import { ActiveDrawer, HudOverlay, MapMode } from './components/HudOverlay';
+import { ActiveDrawer, HudOverlay } from './components/HudOverlay';
 import { ProvincePanel } from './components/ProvincePanel';
+import { ResearchModal } from './components/ResearchModal';
 import { TheaterCanvas } from './components/TheaterCanvas';
 import { TitleScreen } from './components/TitleScreen';
 
@@ -57,6 +69,7 @@ export default function App() {
   const [selectedFaction, setSelectedFaction] = useState<FactionId>(DEFAULT_PLAYER_FACTION);
   const [selectedArena, setSelectedArena] = useState<ArenaId>(DEFAULT_ARENA_ID);
   const [gameMode, setGameMode] = useState<GameMode>('campaign');
+  const [seedInput, setSeedInput] = useState<number>(20260401);
   const [botAssignments, setBotAssignments] = useState<Record<FactionId, BotStrategyId>>(() => {
     const map: Record<FactionId, BotStrategyId> = {};
     for (const fid of PLAYABLE_FACTIONS) {
@@ -67,10 +80,8 @@ export default function App() {
   const lastSpeedRef = useRef<1 | 4 | 10>(1);
   const [hasSavedGame, setHasSavedGame] = useState(() => loadCampaign() !== null);
   const [muted, setMuted] = useState(false);
-  const [mapMode, setMapMode] = useState<MapMode>('canvas');
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
   const [toast, setToast] = useState<string | null>(null);
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number; seq: number } | null>(
     null
   );
@@ -100,20 +111,23 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  // Listen for Demo Key quota-exceeded event (Google Maps Case A)
-  useEffect(() => {
-    const handler = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', handler);
-    return () => window.removeEventListener('gmp-quota-exceeded', handler);
-  }, []);
-
   // Mirror game phase onto document.body.dataset.state
   useEffect(() => {
     document.body.dataset.state = stateRef.current.phase;
   });
 
+  const simPhase = stateRef.current.phase;
+  const simSpeed = stateRef.current.speed;
+
   // Main simulation loop decoupled from React reconciliation (updates UI snapshot at ~4Hz)
   useEffect(() => {
+    const stInit = stateRef.current;
+    const needsLoop =
+      (stInit.phase === 'playing' && stInit.speed > 0) ||
+      stInit.effects.length > 0 ||
+      stInit.trauma > 0.01;
+    if (!needsLoop) return;
+
     let lastTs = performance.now();
     let uiAccum = 0;
     let saveAccum = 0;
@@ -140,50 +154,62 @@ export default function App() {
       }
 
       uiAccum += dt;
-      if (uiAccum >= 0.25 && st.phase === 'playing') {
+      if (uiAccum >= 0.25 && st.phase === 'playing' && st.speed > 0) {
         uiAccum = 0;
         syncUi();
       }
 
       saveAccum += dt;
-      if (saveAccum >= 6.0 && st.phase === 'playing') {
+      if (saveAccum >= 6.0 && st.phase === 'playing' && st.speed > 0) {
         saveAccum = 0;
         saveCampaign(st);
         setHasSavedGame(true);
       }
 
-      rafId = requestAnimationFrame(loop);
+      const keepRunning =
+        (st.phase === 'playing' && st.speed > 0) ||
+        st.effects.length > 0 ||
+        st.trauma > 0.01;
+      if (keepRunning) {
+        rafId = requestAnimationFrame(loop);
+      } else {
+        rafId = 0;
+      }
     };
 
     rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [syncUi]);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [simPhase, simSpeed, syncUi]);
 
-  const startNewCampaign = useCallback((overrideFaction?: FactionId, overrideMode?: GameMode) => {
-    const factionToStart = overrideFaction ?? selectedFaction;
-    const modeToStart = overrideMode ?? gameMode;
-    const arenaDef = ARENA_LIST.find((a) => a.id === selectedArena) ?? ARENA_LIST[0];
-    const startSpeed: GameSpeed = arenaDef.speed;
-    lastSpeedRef.current = arenaDef.speed;
-    const fresh = createInitialGameState(factionToStart, commanderName, startSpeed, {
-      gameMode: modeToStart,
-      botAssignments,
-    });
-    fresh.phase = 'playing';
-    stateRef.current = fresh;
-    document.body.dataset.state = 'playing';
-    setActiveDrawer('none');
-    clearCampaignSave();
-    saveCampaign(fresh);
-    setHasSavedGame(true);
-    const capDef = fresh.selectedProvinceId ? PROVINCE_MAP[fresh.selectedProvinceId] : undefined;
-    if (capDef) {
-      setFocusTarget((prev) => ({ lat: capDef.lat, lng: capDef.lng, seq: (prev?.seq ?? 0) + 1 }));
-    }
-    tacticalAudio.playSelect();
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    syncUi();
-  }, [botAssignments, commanderName, gameMode, selectedArena, selectedFaction, syncUi]);
+  const startNewCampaign = useCallback(
+    (overrideSpeed?: GameSpeed) => {
+      const arenaDef = ARENA_LIST.find((a) => a.id === selectedArena) ?? ARENA_LIST[0];
+      const startSpeed: GameSpeed = overrideSpeed ?? arenaDef.speed;
+      if (startSpeed !== 0) lastSpeedRef.current = startSpeed;
+      const fresh = createInitialGameState(selectedFaction, commanderName, startSpeed, {
+        gameMode,
+        botAssignments,
+        seed: seedInput,
+      });
+      fresh.phase = 'playing';
+      stateRef.current = fresh;
+      document.body.dataset.state = 'playing';
+      setActiveDrawer('none');
+      clearCampaignSave();
+      saveCampaign(fresh);
+      setHasSavedGame(true);
+      const capDef = fresh.selectedProvinceId ? PROVINCE_MAP[fresh.selectedProvinceId] : undefined;
+      if (capDef) {
+        setFocusTarget((prev) => ({ lat: capDef.lat, lng: capDef.lng, seq: (prev?.seq ?? 0) + 1 }));
+      }
+      tacticalAudio.playSelect();
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      syncUi();
+    },
+    [botAssignments, commanderName, gameMode, seedInput, selectedArena, selectedFaction, syncUi]
+  );
 
   const resumeSavedCampaign = useCallback(() => {
     const saved = loadCampaign();
@@ -302,6 +328,56 @@ export default function App() {
     [showToast, syncUi]
   );
 
+  const handleOrderAttack = useCallback(
+    (unitId: string, targetProvinceId: string) => {
+      const res = issueAttackOrder(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        unitId,
+        targetProvinceId
+      );
+      if (res.ok) tacticalAudio.playAlert();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleSplitArmy = useCallback(
+    (unitId: string) => {
+      const res = splitArmy(stateRef.current, stateRef.current.playerFaction, unitId);
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleSetLoadout = useCallback(
+    (unitId: string, loadout: LoadoutId) => {
+      const res = setArmyLoadout(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        unitId,
+        loadout
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleToggleBoost = useCallback(
+    (unitId: string) => {
+      const res = toggleArmyBoost(stateRef.current, stateRef.current.playerFaction, unitId);
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
   const handleOrderStackMove = useCallback(
     (sourceProvinceId: string, targetProvinceId: string) => {
       const res = issueStackMoveOrder(
@@ -319,7 +395,12 @@ export default function App() {
 
   const handleRecruit = useCallback(
     (provinceId: string, unitType: UnitType) => {
-      const res = startRecruiting(stateRef.current, stateRef.current.playerFaction, provinceId, unitType);
+      const res = startRecruiting(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        provinceId,
+        unitType
+      );
       if (res.ok) tacticalAudio.playDeploy();
       showToast(res.message);
       syncUi();
@@ -329,7 +410,57 @@ export default function App() {
 
   const handleBuild = useCallback(
     (provinceId: string, buildingType: BuildingType) => {
-      const res = startBuilding(stateRef.current, stateRef.current.playerFaction, provinceId, buildingType);
+      const res = startBuilding(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        provinceId,
+        buildingType
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleSetRallyPoint = useCallback(
+    (provinceId: string, rallyProvinceId: string | null) => {
+      const res = setProvinceRallyPoint(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        provinceId,
+        rallyProvinceId
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleBuyMarket = useCallback(
+    (resource: TradeableResourceKey, amount?: number) => {
+      const res = buyMarketResource(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        resource,
+        amount
+      );
+      if (res.ok) tacticalAudio.playSelect();
+      showToast(res.message);
+      syncUi();
+    },
+    [showToast, syncUi]
+  );
+
+  const handleSellMarket = useCallback(
+    (resource: TradeableResourceKey, amount?: number) => {
+      const res = sellMarketResource(
+        stateRef.current,
+        stateRef.current.playerFaction,
+        resource,
+        amount
+      );
       if (res.ok) tacticalAudio.playSelect();
       showToast(res.message);
       syncUi();
@@ -455,157 +586,165 @@ export default function App() {
     [showToast, syncUi]
   );
 
-  const handleChangeBotAssignment = useCallback(
-    (factionId: FactionId, botId: BotStrategyId) => {
-      const st = stateRef.current;
-      const nation = st.nations[factionId];
-      if (!nation) return;
-      nation.botId = botId;
-      setBotAssignments((prev) => ({ ...prev, [factionId]: botId }));
-      tacticalAudio.playSelect();
-      showToast(`${getFactionDef(factionId).name} AI → ${getBotStrategy(botId).name}`);
-      saveCampaign(st);
-      syncUi();
-    },
-    [showToast, syncUi]
-  );
-
   const gameState = stateRef.current;
+  const selectedUnit = gameState.selectedUnitId
+    ? gameState.units.find((u) => u.id === gameState.selectedUnitId && u.hp > 0) ?? null
+    : null;
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#0b1824]">
-      {/* Demo Key Quota Banner (Case A — persists at root level) */}
-      {quotaExceeded && (
-        <div className="sticky top-0 z-50 border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs text-amber-900 shadow-sm md:text-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold text-amber-950 underline hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
+    <div className="relative h-full w-full overflow-hidden bg-[#aad3df]">
       {gameState.phase === 'title' ? (
         <TitleScreen
-          commanderName={commanderName}
           selectedFaction={selectedFaction}
-          selectedArena={selectedArena}
+          selectedArenaId={selectedArena}
           gameMode={gameMode}
+          seedInput={seedInput}
           botAssignments={botAssignments}
-          hasSavedGame={hasSavedGame}
-          onNameChange={setCommanderName}
-          onFactionChange={setSelectedFaction}
-          onArenaChange={setSelectedArena}
-          onGameModeChange={setGameMode}
-          onBotAssignmentChange={(fid, botId) =>
+          commanderName={commanderName}
+          hasSavedCampaign={hasSavedGame}
+          onSelectFaction={setSelectedFaction}
+          onSelectArena={setSelectedArena}
+          onSetGameMode={setGameMode}
+          onSetSeed={setSeedInput}
+          onSetBotAssignment={(fid, botId) =>
             setBotAssignments((prev) => ({ ...prev, [fid]: botId }))
           }
-          onStartNew={() => startNewCampaign()}
-          onResumeSaved={resumeSavedCampaign}
+          onChangeCommander={setCommanderName}
+          onStartCampaign={(spd) => startNewCampaign(spd)}
+          onResumeCampaign={resumeSavedCampaign}
         />
       ) : (
         <div className="relative h-full w-full">
-          {/* Active Theater Layer */}
-          {mapMode === 'canvas' ? (
-            <TheaterCanvas
-              stateRef={stateRef}
-              onSelectProvince={handleSelectProvince}
-              onSelectUnit={handleSelectUnit}
-              onOrderUnitMove={handleOrderMove}
-              focusTarget={focusTarget}
-            />
-          ) : (
-            <GoogleTheaterMap
-              gameState={gameState}
-              onSelectProvince={handleSelectProvince}
-              onSelectUnit={handleSelectUnit}
-            />
-          )}
+          {/* Google Maps Road-View Theater Canvas */}
+          <TheaterCanvas
+            stateRef={stateRef}
+            onSelectProvince={handleSelectProvince}
+            onSelectUnit={handleSelectUnit}
+            onOrderUnitMove={handleOrderMove}
+            focusTarget={focusTarget}
+            hasRightPanel={Boolean(gameState.selectedProvinceId)}
+          />
 
-          {/* Low-occlusion HUD */}
+          {/* Top Floating Pill HUD & Country Panel */}
           <HudOverlay
             gameState={gameState}
-            muted={muted}
-            mapMode={mapMode}
             activeDrawer={activeDrawer}
+            muted={muted}
+            onToggleMute={() => setMuted(tacticalAudio.toggleMute())}
             onSetSpeed={(spd) => {
               stateRef.current.speed = spd;
               if (spd !== 0) lastSpeedRef.current = spd;
               syncUi();
             }}
-            onToggleMute={() => setMuted(tacticalAudio.toggleMute())}
-            onOpenPause={() => {
-              stateRef.current.phase = 'paused';
-              document.body.dataset.state = 'paused';
+            onSelectSpectatorFaction={handleSpectateFaction}
+            onOpenDrawer={setActiveDrawer}
+            onPauseGame={() => {
+              stateRef.current.phase =
+                stateRef.current.phase === 'paused' ? 'playing' : 'paused';
+              document.body.dataset.state = stateRef.current.phase;
               syncUi();
             }}
-            onRestart={() => startNewCampaign(stateRef.current.playerFaction, stateRef.current.gameMode)}
-            onToggleMapMode={setMapMode}
-            onToggleDrawer={(d) => setActiveDrawer((cur) => (cur === d ? 'none' : d))}
-            onJumpToEvent={handleFocusProvince}
-            onSpectateFaction={handleSpectateFaction}
+            onRestartGame={() => {
+              stateRef.current.phase = 'title';
+              document.body.dataset.state = 'title';
+              setActiveDrawer('none');
+              syncUi();
+            }}
+            onFocusProvince={handleFocusProvince}
+            onBuyMarket={handleBuyMarket}
+            onSellMarket={handleSellMarket}
           />
 
-          {/* Selected Province / Unit Contextual Panel */}
+          {/* Right Province Panel */}
           <ProvincePanel
             gameState={gameState}
+            provinceId={gameState.selectedProvinceId}
+            onClose={() => {
+              stateRef.current.selectedProvinceId = null;
+              syncUi();
+            }}
             onRecruit={handleRecruit}
             onBuild={handleBuild}
             onSelectUnit={handleSelectUnit}
-            onOrderMove={handleOrderMove}
-            onOrderStackMove={handleOrderStackMove}
+            onStackMove={handleOrderStackMove}
+            onSetRallyPoint={handleSetRallyPoint}
             onLaunchMissile={handleLaunchMissile}
-            onClose={() => {
-              stateRef.current.selectedProvinceId = null;
-              stateRef.current.selectedUnitId = null;
-              syncUi();
-            }}
           />
 
-          {/* Research, Diplomacy, Officers & AI Command Drawers */}
+          {/* Left Command Drawers (News, Diplomacy, Coalition, Alerts, Officers, Intel AI) */}
           <CommandDrawers
-            activeDrawer={activeDrawer}
             gameState={gameState}
+            activeDrawer={activeDrawer}
+            intelCorpus={INTEL_CORPUS}
             onClose={() => setActiveDrawer('none')}
-            onStartResearch={handleStartResearch}
+            onFocusProvince={handleFocusProvince}
             onSetDiplomacy={handleSetDiplomacy}
             onSendTribute={handleSendTribute}
             onRecruitOfficer={handleRecruitOfficer}
             onAssignOfficer={handleAssignOfficer}
-            onFocusProvince={handleFocusProvince}
-            onSpectateFaction={handleSpectateFaction}
-            onChangeBotAssignment={handleChangeBotAssignment}
           />
 
-          {/* Action Feedback Toast */}
+          {/* Bottom-Left Army Control Bar (hidden if left drawer is open to prevent overlap) */}
+          {selectedUnit &&
+            (activeDrawer === 'none' ||
+              activeDrawer === 'admin' ||
+              activeDrawer === 'research') && (
+              <ArmyBar
+                gameState={gameState}
+                unit={selectedUnit}
+                onClose={() => {
+                  stateRef.current.selectedUnitId = null;
+                  syncUi();
+                }}
+                onIssueMove={handleOrderMove}
+                onIssueAttack={handleOrderAttack}
+                onSplitArmy={handleSplitArmy}
+                onSetLoadout={handleSetLoadout}
+                onToggleBoost={handleToggleBoost}
+                onFocusProvince={handleFocusProvince}
+              />
+            )}
+
+          {/* Administration Modal (City List & Build Queue) */}
+          {activeDrawer === 'admin' && (
+            <AdminModal
+              gameState={gameState}
+              onClose={() => setActiveDrawer('none')}
+              onFocusProvince={handleFocusProvince}
+              onStartBuilding={handleBuild}
+              onStartRecruiting={handleRecruit}
+              onSetRallyPoint={handleSetRallyPoint}
+            />
+          )}
+
+          {/* 11-Tab Research Tree Modal */}
+          {activeDrawer === 'research' && (
+            <ResearchModal
+              gameState={gameState}
+              onClose={() => setActiveDrawer('none')}
+              onStartResearch={handleStartResearch}
+            />
+          )}
+
+          {/* Feedback Toast */}
           {toast && (
             <div
               role="status"
-              className="pointer-events-none fixed left-1/2 top-16 z-40 -translate-x-1/2 rounded-md border border-sky-300/45 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg"
-              style={{ backgroundColor: 'rgba(11, 24, 36, 0.94)' }}
+              className="pointer-events-none fixed left-1/2 top-24 z-40 -translate-x-1/2 rounded-full border border-slate-200 bg-white/95 px-4 py-1.5 text-xs font-semibold text-slate-900 shadow-lg"
             >
               {toast}
             </div>
           )}
 
-          {/* Pause & End-of-Campaign Modals */}
+          {/* Pause & Victory/Defeat Modals */}
           <GameModals
-            phase={gameState.phase}
-            endSnapshot={gameState.endSnapshot}
+            gameState={gameState}
             onResume={() => {
               stateRef.current.phase = 'playing';
               document.body.dataset.state = 'playing';
               syncUi();
             }}
-            onRestart={() => startNewCampaign(stateRef.current.playerFaction, stateRef.current.gameMode)}
-            onReturnTitle={() => {
+            onRestart={() => {
               stateRef.current.phase = 'title';
               document.body.dataset.state = 'title';
               setActiveDrawer('none');

@@ -1,22 +1,36 @@
 import {
   BUILDING_DEFS,
+  MARKET_LOT_SIZE,
   MISSILE_DEFS,
   NEUTRAL_FACTION_ID,
   PROVINCE_DEFS,
   PROVINCE_MAP,
   SECONDS_PER_GAME_HOUR,
-  TECH_NODES,
+  TECH_MAP,
   UNIT_DEFS,
+  createInitialMarket,
+  emptyResources,
   getFactionDef,
 } from '../mapData';
 import { getOfficerDef } from '../officers';
-import { canAfford, canRecruitUnit, findRoute, getBuildingCost, getProvinceDistanceHops } from '../rules';
-import { BuildingType, FactionId, GameState, UnitType } from '../types';
+import {
+  canAfford,
+  canRecruitUnit,
+  canStartResearchNode,
+  findRoute,
+  getBuildingCost,
+  getMarketBuyCost,
+  getProvinceDistanceHops,
+  getTechModifiers,
+} from '../rules';
+import { BuildingType, FactionId, GameState, MissileKind, TradeableResourceKey, UnitType } from '../types';
 import {
   AiAction,
   BotMemory,
   BotStrategy,
+  CountryBot,
   CountryPerception,
+  CountryView,
   PerceivedProvince,
   PerceivedUnit,
 } from './types';
@@ -46,11 +60,7 @@ export function createEmptyBotMemory(): BotMemory {
 
 /**
  * Computes the exact set of province IDs currently visible to `factionId`.
- * Shared between fog-safe AI perception (Stage 5) and rendered Fog of War (Stage 7).
- * Rules:
- * - Owned provinces & coalition ally provinces are visible.
- * - All direct land & sea neighbors of owned/coalition provinces are visible.
- * - Any province holding a friendly/coalition unit AND its direct neighbors are visible.
+ * Shared between fog-safe AI view (Stage 5) and rendered Fog of War (Stage 4).
  */
 export function computeVisibleProvinces(state: GameState, factionId: FactionId): Set<string> {
   const visible = new Set<string>();
@@ -60,24 +70,40 @@ export function computeVisibleProvinces(state: GameState, factionId: FactionId):
   const isFriendly = (owner: FactionId) =>
     owner === factionId || nation.diplomacy[owner] === 'coalition';
 
-  const revealWithNeighbors = (provId: string) => {
-    const def = PROVINCE_MAP[provId];
-    if (!def) return;
-    visible.add(provId);
-    for (const nId of def.neighbors) visible.add(nId);
-    for (const sId of def.seaNeighbors ?? []) visible.add(sId);
+  const revealHops = (startId: string, hops: number) => {
+    const queue: Array<[string, number]> = [[startId, 0]];
+    const seen = new Set<string>([startId]);
+    visible.add(startId);
+    while (queue.length > 0) {
+      const [cur, d] = queue.shift()!;
+      if (d >= hops) continue;
+      const def = PROVINCE_MAP[cur];
+      if (!def) continue;
+      for (const nextId of [...def.neighbors, ...(def.seaNeighbors ?? [])]) {
+        visible.add(nextId);
+        if (!seen.has(nextId)) {
+          seen.add(nextId);
+          queue.push([nextId, d + 1]);
+        }
+      }
+    }
   };
 
   for (const pState of Object.values(state.provinces)) {
     if (isFriendly(pState.owner)) {
-      revealWithNeighbors(pState.id);
+      const aaRadar = (pState.buildings.antiair ?? 0) >= 2 ? 2 : 1;
+      revealHops(pState.id, aaRadar);
     }
   }
 
+  const techVision = getTechModifiers(nation).visionBonus;
   for (const u of state.units) {
     if (u.hp <= 0) continue;
     if (isFriendly(u.owner)) {
-      revealWithNeighbors(u.provinceId);
+      const uDef = UNIT_DEFS[u.type];
+      const extra = uDef?.visionRange ?? 0;
+      const ownerVision = u.owner === factionId ? techVision : 0;
+      revealHops(u.provinceId, 1 + extra + (extra > 0 ? ownerVision : 0));
       if (u.toProvinceId) visible.add(u.toProvinceId);
     }
   }
@@ -86,14 +112,14 @@ export function computeVisibleProvinces(state: GameState, factionId: FactionId):
 }
 
 /**
- * Builds a strictly fog-safe perception snapshot for `factionId`.
- * Never leaks hidden enemy units, unspotted province owners, rival resources, or rival production queues.
+ * Strictly Fog-Safe View builder: NEVER leaks hidden units, fogged province owners/buildings/queues,
+ * rival resources, or BotMemory references inside the view object.
  */
-export function buildCountryPerception(
+export function buildView(
   state: GameState,
   factionId: FactionId,
-  memory: BotMemory = createEmptyBotMemory()
-): CountryPerception {
+  memory?: BotMemory
+): CountryView {
   const nation = state.nations[factionId];
   const visibleProvinceIds = computeVisibleProvinces(state, factionId);
   const hourIndex = Math.floor(state.simTimeSec / SECONDS_PER_GAME_HOUR);
@@ -104,7 +130,7 @@ export function buildCountryPerception(
     const isVisible = visibleProvinceIds.has(def.id);
     const isOwn = Boolean(pState && pState.owner === factionId);
 
-    if (isVisible && pState && !def.isSea) {
+    if (memory && isVisible && pState && !def.isSea) {
       memory.lastSeenOwners[def.id] = pState.owner;
     }
 
@@ -117,7 +143,7 @@ export function buildCountryPerception(
       neighbors: [...def.neighbors],
       seaNeighbors: [...(def.seaNeighbors ?? [])],
       isVisible,
-      owner: isVisible && pState ? pState.owner : (memory.lastSeenOwners[def.id] ?? null),
+      owner: isVisible && pState ? pState.owner : (memory?.lastSeenOwners[def.id] ?? null),
       buildings: isVisible && pState ? { ...pState.buildings } : null,
       moralePct:
         isVisible && pState && pState.maxHp > 0
@@ -136,11 +162,14 @@ export function buildCountryPerception(
     if (u.hp <= 0) continue;
     const perceived: PerceivedUnit = {
       id: u.id,
+      name: u.name,
       type: u.type,
       owner: u.owner,
       provinceId: u.provinceId,
       hp: u.hp,
       maxHp: u.maxHp,
+      size: u.size ?? 1,
+      loadout: u.loadout ?? 'standard',
       toProvinceId: u.toProvinceId,
       vetRank: u.vetRank,
     };
@@ -152,46 +181,49 @@ export function buildCountryPerception(
 
     if (!visibleProvinceIds.has(u.provinceId)) continue;
 
+    // Stealth units in visible non-own provinces only spotted if own/coalition occupies adjacent tactical sensor
     if (nation && nation.diplomacy[u.owner] === 'coalition') {
       visibleAllyUnits.push(perceived);
     } else {
       visibleEnemyUnits.push(perceived);
-      memory.enemySightings[u.id] = {
-        unitId: u.id,
-        type: u.type,
-        owner: u.owner,
-        provinceId: u.provinceId,
-        hp: u.hp,
-        maxHp: u.maxHp,
-        hourSeen: hourIndex,
-      };
+      if (memory) {
+        memory.enemySightings[u.id] = {
+          unitId: u.id,
+          type: u.type,
+          owner: u.owner,
+          provinceId: u.provinceId,
+          hp: u.hp,
+          maxHp: u.maxHp,
+          hourSeen: hourIndex,
+        };
+      }
     }
   }
 
-  // Update loss & combat-pressure memory using only own unit counts and visible sightings
-  if (memory.lastOwnUnitCount > 0 && ownUnits.length < memory.lastOwnUnitCount) {
-    memory.recentLosses += memory.lastOwnUnitCount - ownUnits.length;
-  }
-  memory.lastOwnUnitCount = ownUnits.length;
-
-  // Prune stale enemy sightings (> 18 game hours old or cleared if province is currently visible and unit missing)
-  const visibleNowIds = new Set(visibleEnemyUnits.map((u) => u.id));
-  for (const [uid, sighting] of Object.entries(memory.enemySightings)) {
-    if (hourIndex - sighting.hourSeen > 18) {
-      delete memory.enemySightings[uid];
-    } else if (visibleProvinceIds.has(sighting.provinceId) && !visibleNowIds.has(uid)) {
-      delete memory.enemySightings[uid];
+  if (memory) {
+    if (memory.lastOwnUnitCount > 0 && ownUnits.length < memory.lastOwnUnitCount) {
+      memory.recentLosses += memory.lastOwnUnitCount - ownUnits.length;
     }
-  }
+    memory.lastOwnUnitCount = ownUnits.length;
 
-  const underAttackCount = Object.values(provinces).filter(
-    (p) => p.owner === factionId && p.underAttack
-  ).length;
-  memory.combatPressure = Math.max(
-    0,
-    Math.min(10, memory.combatPressure * 0.8 + underAttackCount * 1.6 + memory.recentLosses * 0.6)
-  );
-  memory.recentLosses = Math.max(0, memory.recentLosses - 1);
+    const visibleNowIds = new Set(visibleEnemyUnits.map((u) => u.id));
+    for (const [uid, sighting] of Object.entries(memory.enemySightings)) {
+      if (hourIndex - sighting.hourSeen > 18) {
+        delete memory.enemySightings[uid];
+      } else if (visibleProvinceIds.has(sighting.provinceId) && !visibleNowIds.has(uid)) {
+        delete memory.enemySightings[uid];
+      }
+    }
+
+    const underAttackCount = Object.values(provinces).filter(
+      (p) => p.owner === factionId && p.underAttack
+    ).length;
+    memory.combatPressure = Math.max(
+      0,
+      Math.min(10, memory.combatPressure * 0.8 + underAttackCount * 1.6 + memory.recentLosses * 0.6)
+    );
+    memory.recentLosses = Math.max(0, memory.recentLosses - 1);
+  }
 
   return {
     factionId,
@@ -200,15 +232,16 @@ export function buildCountryPerception(
     hourIndex,
     doctrine: getFactionDef(factionId).doctrine ?? 'expansionist',
     vpTarget: state.vpTarget,
-    resources: nation ? { ...nation.resources } : { funds: 0, supplies: 0, fuel: 0, manpower: 0, rare: 0 },
+    resources: nation ? { ...nation.resources } : emptyResources(),
+    market: state.market
+      ? { prices: { ...state.market.prices }, volumeWindow: { ...state.market.volumeWindow } }
+      : createInitialMarket(),
     tech: nation
       ? {
           unlocked: [...nation.tech.unlocked],
-          activeId: nation.tech.activeId,
-          remainingSec: nation.tech.remainingSec,
-          totalSec: nation.tech.totalSec,
+          activeSlots: nation.tech.activeSlots.map((s) => ({ ...s })),
         }
-      : { unlocked: [], activeId: null, remainingSec: 0, totalSec: 0 },
+      : { unlocked: [], activeSlots: [] },
     diplomacy: nation ? { ...nation.diplomacy } : {},
     relations: nation ? { ...nation.relations } : {},
     ownOfficerIds: (state.officers ?? []).filter((o) => o.owner === factionId).map((o) => o.id),
@@ -220,32 +253,49 @@ export function buildCountryPerception(
     ownUnits,
     visibleEnemyUnits,
     visibleAllyUnits,
-    memory,
   };
 }
 
-export function isHostilePerceived(perception: CountryPerception, other: FactionId | null): boolean {
+export function buildCountryPerception(
+  state: GameState,
+  factionId: FactionId,
+  memory: BotMemory = createEmptyBotMemory()
+): CountryPerception {
+  const view = buildView(state, factionId, memory);
+  return { ...view, memory };
+}
+
+export function isHostilePerceived(perception: CountryView, other: FactionId | null): boolean {
   if (!other || other === perception.factionId || other === NEUTRAL_FACTION_ID) return false;
   return perception.diplomacy[other] === 'war';
 }
 
-export function getOwnProvinces(perception: CountryPerception): PerceivedProvince[] {
+export function getOwnProvinces(perception: CountryView): PerceivedProvince[] {
   return Object.values(perception.provinces).filter(
     (p) => p.owner === perception.factionId && !p.isSea
   );
 }
 
-export function canStartResearchPerceived(perception: CountryPerception, techId: string): boolean {
-  if (perception.tech.activeId) return false;
-  if (perception.tech.unlocked.includes(techId)) return false;
-  const node = TECH_NODES.find((t) => t.id === techId);
-  if (!node) return false;
-  if (node.requires && !perception.tech.unlocked.includes(node.requires)) return false;
-  return perception.resources.funds >= node.costFunds && perception.resources.rare >= node.costRare;
+export function canStartResearchPerceived(perception: CountryView, techId: string): boolean {
+  return canStartResearchNode(
+    techId,
+    {
+      id: perception.factionId,
+      resources: perception.resources,
+      tech: perception.tech,
+      relations: perception.relations,
+      diplomacy: perception.diplomacy,
+      aiTimer: 0,
+      unitsDestroyed: 0,
+      unitsLost: 0,
+      provincesCaptured: 0,
+    },
+    perception.day
+  ).ok;
 }
 
 export function canStartBuildPerceived(
-  perception: CountryPerception,
+  perception: CountryView,
   provinceId: string,
   buildingType: BuildingType
 ): boolean {
@@ -259,7 +309,7 @@ export function canStartBuildPerceived(
 }
 
 export function canRecruitPerceived(
-  perception: CountryPerception,
+  perception: CountryView,
   provinceId: string,
   unitType: UnitType
 ): boolean {
@@ -277,6 +327,7 @@ export function canRecruitPerceived(
       captureProgress: 0,
       capturingBy: null,
       underAttackTimer: p.underAttack ? 1 : 0,
+      rallyProvinceId: null,
       productionQueue: [],
     },
     {
@@ -293,20 +344,24 @@ export function canRecruitPerceived(
   ).ok;
 }
 
-export function estimateUnitStrength(u: Pick<PerceivedUnit, 'type' | 'hp' | 'maxHp' | 'vetRank'>): number {
+export function estimateUnitStrength(
+  u: Pick<PerceivedUnit, 'type' | 'hp' | 'maxHp' | 'vetRank'> & { size?: number }
+): number {
   const def = UNIT_DEFS[u.type];
   const hpRatio = u.maxHp > 0 ? Math.max(0.25, u.hp / u.maxHp) : 1;
-  return (def.attack * 1.1 + def.defense * 0.85) * hpRatio * (1 + u.vetRank * 0.12);
+  return (def.attack * 1.1 + def.defense * 0.85) * hpRatio * (1 + u.vetRank * 0.12) * Math.sqrt(Math.max(1, u.size ?? 1));
 }
 
-export function estimateForceStrength(units: Array<Pick<PerceivedUnit, 'type' | 'hp' | 'maxHp' | 'vetRank'>>): number {
+export function estimateForceStrength(
+  units: Array<Pick<PerceivedUnit, 'type' | 'hp' | 'maxHp' | 'vetRank'> & { size?: number }>
+): number {
   let total = 0;
   for (const u of units) total += estimateUnitStrength(u);
   return total;
 }
 
 export function getHostileUnitsInProvince(
-  perception: CountryPerception,
+  perception: CountryView,
   provinceId: string
 ): PerceivedUnit[] {
   return perception.visibleEnemyUnits.filter(
@@ -347,6 +402,19 @@ export function findShortestDomainTarget(
   return best;
 }
 
+export function toCountryBot(strategy: BotStrategy): CountryBot {
+  return {
+    id: strategy.id,
+    name: strategy.name,
+    sourceLabel: strategy.sourceLabel,
+    summary: strategy.summary,
+    decide(view: CountryView, memory: BotMemory, rng: () => number): AiAction[] {
+      const perception: CountryPerception = { ...view, memory };
+      return executeStrategy(perception, strategy, rng);
+    },
+  };
+}
+
 export function executeStrategy(
   perception: CountryPerception,
   strategy: BotStrategy,
@@ -358,25 +426,63 @@ export function executeStrategy(
   const ownProvs = getOwnProvinces(perception);
   if (ownProvs.length === 0) return actions;
 
-  // Update the bot leader's persistent, fog-safe conquest campaign plan (picks weak flanks, pivots when stalled)
-  const plan = updateCampaignPlan(perception, strategy.id);
+  const usePlanner = strategy.useCampaignPlanner !== false;
+  const plan = usePlanner ? updateCampaignPlan(perception, strategy.id) : null;
 
-  const techId = strategy.pickResearch(perception, rng);
-  if (techId && canStartResearchPerceived(perception, techId)) {
-    actions.push({ kind: 'research', factionId, techId });
-  }
-
-  // Working budget ensures every decision (strategic -> economy -> military) is strictly affordable
+  // Working budget ensures every decision is validated strictly against player rules
   const simResources = { ...perception.resources };
+  const simSlots = perception.tech.activeSlots.map((s) => ({ ...s }));
   const simView: CountryPerception = {
     ...perception,
     resources: simResources,
+    tech: {
+      unlocked: [...perception.tech.unlocked],
+      activeSlots: simSlots,
+    },
     provinces: Object.fromEntries(
       Object.entries(perception.provinces).map(([id, p]) => [id, { ...p }])
     ),
   };
 
-  // 1. Strategic grand-strategy actions (Diplomacy, Missiles/Nukes, Tribute, Officers) run first
+  // Market balancing before purchases
+  const marketPick = strategy.pickMarketTrade?.(simView, rng);
+  if (marketPick && marketPick.amount > 0) {
+    if (marketPick.kind === 'market_buy') {
+      const cost = getMarketBuyCost(simView.market, marketPick.resource, marketPick.amount);
+      if (simResources.money >= cost) {
+        simResources.money -= cost;
+        simResources[marketPick.resource] += marketPick.amount;
+        actions.push({
+          kind: 'market_buy',
+          factionId,
+          marketResource: marketPick.resource,
+          marketAmount: marketPick.amount,
+        });
+      }
+    } else if (simResources[marketPick.resource] >= marketPick.amount) {
+      actions.push({
+        kind: 'market_sell',
+        factionId,
+        marketResource: marketPick.resource,
+        marketAmount: marketPick.amount,
+      });
+    }
+  }
+
+  // Up to 2 concurrent research slots!
+  for (let s = 0; s < 2; s++) {
+    const techId = strategy.pickResearch(simView, rng);
+    if (!techId || !canStartResearchPerceived(simView, techId)) break;
+    const node = TECH_MAP[techId];
+    if (!node) break;
+    for (const [k, v] of Object.entries(node.cost)) {
+      const key = k as keyof typeof simResources;
+      simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
+    }
+    simSlots.push({ techId, remainingSec: node.researchSec, totalSec: node.researchSec });
+    actions.push({ kind: 'research', factionId, techId });
+  }
+
   const diplo = strategy.pickDiplomacy?.(simView, rng);
   if (
     diplo &&
@@ -411,11 +517,10 @@ export function executeStrategy(
       getProvinceDistanceHops(missile.fromProvinceId, missile.targetProvinceId) <= mDef.rangeHops &&
       canAfford(simView.resources, mDef.cost)
     ) {
-      simResources.funds -= mDef.cost.funds ?? 0;
-      simResources.supplies -= mDef.cost.supplies ?? 0;
-      simResources.fuel -= mDef.cost.fuel ?? 0;
-      simResources.manpower -= mDef.cost.manpower ?? 0;
-      simResources.rare -= mDef.cost.rare ?? 0;
+      for (const [k, v] of Object.entries(mDef.cost)) {
+        const key = k as keyof typeof simResources;
+        simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
+      }
       actions.push({
         kind: 'missile',
         factionId,
@@ -433,9 +538,9 @@ export function executeStrategy(
     tribute.targetFactionId !== NEUTRAL_FACTION_ID &&
     simView.diplomacy[tribute.targetFactionId] &&
     simView.diplomacy[tribute.targetFactionId] !== 'war' &&
-    simView.resources.funds >= 120
+    simView.resources.money >= 260
   ) {
-    simResources.funds -= 120;
+    simResources.money -= 260;
     actions.push({
       kind: 'tribute',
       factionId,
@@ -452,10 +557,10 @@ export function executeStrategy(
       prov &&
       prov.owner === factionId &&
       !prov.isSea &&
-      simView.resources.funds >= oDef.costFunds &&
+      simView.resources.money >= oDef.costMoney &&
       simView.resources.rare >= oDef.costRare
     ) {
-      simResources.funds -= oDef.costFunds;
+      simResources.money -= oDef.costMoney;
       simResources.rare -= oDef.costRare;
       actions.push({
         kind: 'officer',
@@ -480,18 +585,16 @@ export function executeStrategy(
     }
   }
 
-  // 2. Full multi-province parallel construction & recruitment with remaining treasury
   for (let i = 0; i < 4; i++) {
     const build = strategy.pickBuild(simView, rng);
     if (!build || !canStartBuildPerceived(simView, build.provinceId, build.buildingType)) break;
     const p = simView.provinces[build.provinceId];
     if (!p?.buildings) break;
     const bCost = getBuildingCost(build.buildingType, p.buildings[build.buildingType] ?? 0);
-    simResources.funds -= bCost.funds ?? 0;
-    simResources.supplies -= bCost.supplies ?? 0;
-    simResources.fuel -= bCost.fuel ?? 0;
-    simResources.manpower -= bCost.manpower ?? 0;
-    simResources.rare -= bCost.rare ?? 0;
+    for (const [k, v] of Object.entries(bCost)) {
+      const key = k as keyof typeof simResources;
+      simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
+    }
     p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
     actions.push({
       kind: 'build',
@@ -505,11 +608,10 @@ export function executeStrategy(
     const recruit = strategy.pickRecruit(simView, rng);
     if (!recruit || !canRecruitPerceived(simView, recruit.provinceId, recruit.unitType)) break;
     const uCost = UNIT_DEFS[recruit.unitType].cost;
-    simResources.funds -= uCost.funds ?? 0;
-    simResources.supplies -= uCost.supplies ?? 0;
-    simResources.fuel -= uCost.fuel ?? 0;
-    simResources.manpower -= uCost.manpower ?? 0;
-    simResources.rare -= uCost.rare ?? 0;
+    for (const [k, v] of Object.entries(uCost)) {
+      const key = k as keyof typeof simResources;
+      simResources[key] = Math.max(0, (simResources[key] ?? 0) - (v ?? 0));
+    }
     const p = simView.provinces[recruit.provinceId];
     if (p) p.productionQueueLen = (p.productionQueueLen ?? 0) + 1;
     actions.push({
@@ -517,6 +619,16 @@ export function executeStrategy(
       factionId,
       provinceId: recruit.provinceId,
       unitType: recruit.unitType,
+    });
+  }
+
+  const loadoutPick = strategy.pickLoadout?.(simView, rng);
+  if (loadoutPick) {
+    actions.push({
+      kind: 'loadout',
+      factionId,
+      unitId: loadoutPick.unitId,
+      loadout: loadoutPick.loadout,
     });
   }
 
@@ -539,25 +651,21 @@ export function executeStrategy(
     }
   }
 
-  // Coordinate any remaining idle land forces toward the bot leader's active conquest/flank/staging objective
-  const extraConquestMoves = coordinateConquestMoves(perception, plan, assignedUnitIds);
-  for (const m of extraConquestMoves) {
-    actions.push({
-      kind: 'move',
-      factionId,
-      unitId: m.unitId,
-      targetProvinceId: m.targetProvinceId,
-    });
+  if (plan) {
+    const extraConquestMoves = coordinateConquestMoves(perception, plan, assignedUnitIds);
+    for (const m of extraConquestMoves) {
+      actions.push({
+        kind: 'move',
+        factionId,
+        unitId: m.unitId,
+        targetProvinceId: m.targetProvinceId,
+      });
+    }
   }
 
   return actions;
 }
 
-/**
- * Updates the bot leader's fog-safe campaign strategy every game hour:
- * - Tracks territorial progress & detects stalls (pivots from frontal assault -> flank -> siege -> new target).
- * - Evaluates weak/unguarded/low-morale entry points rather than slamming into fortified stacks blindly.
- */
 export function updateCampaignPlan(
   perception: CountryPerception,
   strategyId: string
@@ -568,7 +676,6 @@ export function updateCampaignPlan(
   const ownSet = new Set(ownProvs.map((p) => p.id));
 
   if (plan.lastOwnedCount > 0 && ownCount > plan.lastOwnedCount) {
-    // Territorial gain achieved — keep pressing momentum
     plan.stalledHours = 0;
   } else if (plan.updatedHour !== -1 && perception.hourIndex > plan.updatedHour) {
     plan.stalledHours += 1;
@@ -579,7 +686,6 @@ export function updateCampaignPlan(
   const provName = (id: string | null) => (id ? PROVINCE_MAP[id]?.name ?? id : 'frontier');
   const nationName = (fid: FactionId | null) => (fid ? getFactionDef(fid).name : 'rivals');
 
-  // 1. Check urgent homeland defense
   const threatened = ownProvs
     .filter((p) => p.underAttack || getHostileUnitsInProvince(perception, p.id).length > 0)
     .sort((a, b) => Number(b.isCapital) - Number(a.isCapital) || b.vpValue - a.vpValue);
@@ -597,7 +703,6 @@ export function updateCampaignPlan(
     }
   }
 
-  // 2. Detect stall & trigger strategic pivot (except simple direct rush bots)
   const canPivot = strategyId !== 'starter_cpp' && strategyId !== 'starter_python';
   let avoidProvinceId: string | null = null;
   let avoidFactionId: FactionId | null = null;
@@ -610,7 +715,6 @@ export function updateCampaignPlan(
     }
   }
 
-  // 3. Evaluate all visible/known border entry opportunities (strictly fog-safe)
   const candidates: Array<{
     targetId: string;
     stagingId: string;
@@ -637,11 +741,10 @@ export function updateCampaignPlan(
       const fortLvl = np.buildings?.fort ?? 0;
       const moralePct = np.moralePct ?? 100;
 
-      // Prefer unguarded / weak / low-morale / high-VP border provinces (flanking over head-on meatgrinder)
       let score =
         np.vpValue * 2.2 +
         (np.isCapital ? 26 : 0) +
-        (enemies.length === 0 ? 55 : Math.max(-45, (stagingPower - enemyPower * (1 + fortLvl * 0.15)) * 0.9)) +
+        (enemies.length === 0 ? 55 : Math.max(-45, (stagingPower - enemyPower * (1 + fortLvl * 0.14)) * 0.9)) +
         (100 - moralePct) * 0.4 -
         fortLvl * 12;
 
@@ -680,7 +783,7 @@ export function updateCampaignPlan(
     } else if (best.enemyPower === 0) {
       plan.stance = strategyId === 'killer_bot' ? 'blitz' : 'conquer';
       plan.strategyNote = `Seizing undefended ${provName(best.targetId)} (${nationName(best.owner)}) from ${provName(best.stagingId)}`;
-    } else if (best.stagingPower >= best.enemyPower * (1 + best.fortLvl * 0.15) * 1.1) {
+    } else if (best.stagingPower >= best.enemyPower * (1 + best.fortLvl * 0.14) * 1.1) {
       plan.stance = strategyId === 'killer_bot' ? 'blitz' : 'conquer';
       plan.strategyNote = `Spearhead assault on ${provName(best.targetId)} (${nationName(best.owner)}) from ${provName(best.stagingId)}`;
     } else if (totalVisEnemy > 0 && totalOwnPower < totalVisEnemy * 0.72) {
@@ -696,7 +799,6 @@ export function updateCampaignPlan(
     return plan;
   }
 
-  // No active war border found: plan around weakest known neutral/peace border
   const fallbackTarget = ownProvs
     .flatMap((ownP) =>
       ownP.neighbors
@@ -760,7 +862,7 @@ function coordinateConquestMoves(
                   (u) => u.provinceId === unit.provinceId && UNIT_DEFS[u.type].domain === 'land'
                 )
               );
-              const enemyPower = estimateForceStrength(enemies) * (1 + (target?.buildings?.fort ?? 0) * 0.15);
+              const enemyPower = estimateForceStrength(enemies) * (1 + (target?.buildings?.fort ?? 0) * 0.14);
               return enemies.length === 0 || stackPower >= enemyPower * 1.05 ? plan.targetProvinceId : null;
             })()
           : plan.stagingProvinceId;
@@ -775,10 +877,10 @@ function coordinateConquestMoves(
 }
 
 export function canLaunchMissilePerceived(
-  perception: CountryPerception,
+  perception: CountryView,
   fromProvinceId: string,
   targetProvinceId: string,
-  kind: 'conventional' | 'nuclear'
+  kind: MissileKind
 ): boolean {
   const mDef = MISSILE_DEFS[kind];
   const fromP = perception.provinces[fromProvinceId];
@@ -792,26 +894,26 @@ export function canLaunchMissilePerceived(
 }
 
 export function canRecruitOfficerPerceived(
-  perception: CountryPerception,
+  perception: CountryView,
   officerId: string
 ): boolean {
   if (perception.ownOfficerIds.includes(officerId)) return false;
   const oDef = getOfficerDef(officerId);
   if (!oDef) return false;
-  return perception.resources.funds >= oDef.costFunds && perception.resources.rare >= oDef.costRare;
+  return perception.resources.money >= oDef.costMoney && perception.resources.rare >= oDef.costRare;
 }
 
 export function pickBestMissileStrike(
-  perception: CountryPerception,
+  perception: CountryView,
   preferNuclear: boolean,
-  reserveFunds = 240
-): { fromProvinceId: string; targetProvinceId: string; kind: 'conventional' | 'nuclear' } | null {
+  reserveMoney = 450
+): { fromProvinceId: string; targetProvinceId: string; kind: MissileKind } | null {
   const silos = getOwnProvinces(perception).filter((p) => (p.buildings?.silo ?? 0) >= 1);
   if (silos.length === 0) return null;
 
-  const kinds: Array<'conventional' | 'nuclear'> = preferNuclear
-    ? ['nuclear', 'conventional']
-    : ['conventional'];
+  const kinds: MissileKind[] = preferNuclear
+    ? ['icbm', 'nuclear', 'chemical', 'cruise', 'ballistic', 'conventional']
+    : ['cruise', 'ballistic', 'conventional'];
 
   const targets = Object.values(perception.provinces)
     .filter((p) => !p.isSea && p.isVisible && isHostilePerceived(perception, p.owner))
@@ -830,7 +932,7 @@ export function pickBestMissileStrike(
 
   for (const kind of kinds) {
     const cost = MISSILE_DEFS[kind].cost;
-    if (perception.resources.funds < (cost.funds ?? 0) + reserveFunds) continue;
+    if (perception.resources.money < (cost.money ?? 0) + reserveMoney) continue;
     for (const silo of silos) {
       for (const target of targets) {
         if (canLaunchMissilePerceived(perception, silo.id, target.id, kind)) {
@@ -842,11 +944,52 @@ export function pickBestMissileStrike(
   return null;
 }
 
+export function pickSmartMarketTrade(
+  perception: CountryView,
+  minMoneyReserve = 550
+): { kind: 'market_buy' | 'market_sell'; resource: TradeableResourceKey; amount: number } | null {
+  if (perception.resources.money >= minMoneyReserve) {
+    const needed: TradeableResourceKey[] = ['electronics', 'components', 'rare', 'supplies', 'fuel'];
+    for (const res of needed) {
+      if (perception.resources[res] < 80) {
+        const cost = getMarketBuyCost(perception.market, res, MARKET_LOT_SIZE);
+        if (perception.resources.money - cost >= minMoneyReserve * 0.6) {
+          return { kind: 'market_buy', resource: res, amount: MARKET_LOT_SIZE };
+        }
+      }
+    }
+  } else if (perception.resources.money < 260) {
+    const surplus: TradeableResourceKey[] = ['supplies', 'fuel', 'components', 'rare', 'electronics'];
+    for (const res of surplus) {
+      if (perception.resources[res] >= 360) {
+        return { kind: 'market_sell', resource: res, amount: MARKET_LOT_SIZE };
+      }
+    }
+  }
+  return null;
+}
+
+export function pickSmartLoadout(perception: CountryView): { unitId: string; loadout: 'medical_care' | 'engineering_teams' | 'crew_training' | 'heavy_loadouts' } | null {
+  const unlocked = new Set(perception.tech.unlocked);
+  const candidateLoadout = unlocked.has('loadout_heavy')
+    ? 'heavy_loadouts'
+    : unlocked.has('loadout_crew')
+      ? 'crew_training'
+      : unlocked.has('loadout_engineering')
+        ? 'engineering_teams'
+        : unlocked.has('loadout_medical')
+          ? 'medical_care'
+          : null;
+  if (!candidateLoadout) return null;
+  const u = perception.ownUnits.find((unit) => unit.loadout === 'standard');
+  return u ? { unitId: u.id, loadout: candidateLoadout } : null;
+}
+
 export function pickSmartTribute(
-  perception: CountryPerception,
-  reserveFunds = 360
+  perception: CountryView,
+  reserveMoney = 650
 ): { targetFactionId: FactionId } | null {
-  if (perception.resources.funds < 120 + reserveFunds) return null;
+  if (perception.resources.money < 260 + reserveMoney) return null;
   const candidate = Object.entries(perception.diplomacy)
     .filter(([, s]) => s === 'peace')
     .map(([fid]) => ({ fid, rel: perception.relations[fid] ?? 0 }))
@@ -856,7 +999,7 @@ export function pickSmartTribute(
 }
 
 export function pickSmartOfficerAssignment(
-  perception: CountryPerception
+  perception: CountryView
 ): { officerId: string; provinceId: string } | null {
   if (perception.ownOfficers.length === 0) return null;
   const ownProvs = getOwnProvinces(perception);

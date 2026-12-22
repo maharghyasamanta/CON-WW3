@@ -1,13 +1,13 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Barlow Condensed", system-ui, sans-serif;
-  --font-sans: "DM Sans", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --font-display: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Inter", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 html,
@@ -18,7 +18,8 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: #0b1824;
+  background-color: #aad3df;
+  color: #1f2937;
   font-family: var(--font-sans);
 }
 
@@ -27,7 +28,7 @@ body,
 }
 
 .font-mono-nums {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
@@ -35,23 +36,23 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom crisp dark scrollbar for drawers */
+/* Light Google-Maps-style floating drawer scrollbar */
 .theater-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 .theater-scroll::-webkit-scrollbar-track {
-  background: rgba(11, 24, 36, 0.5);
+  background: #f1f5f9;
 }
 
 .theater-scroll::-webkit-scrollbar-thumb {
-  background: rgba(100, 138, 168, 0.45);
-  border-radius: 3px;
+  background: #cbd5e1;
+  border-radius: 9999px;
 }
 
 .theater-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(125, 175, 212, 0.65);
+  background: #94a3b8;
 }
 
 @media (prefers-reduced-motion: reduce) {

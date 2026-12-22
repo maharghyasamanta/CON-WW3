@@ -10,14 +10,13 @@ import {
   getOwnProvinces,
   isHostilePerceived,
   pickBestMissileStrike,
+  pickSmartLoadout,
+  pickSmartMarketTrade,
   pickSmartOfficerAssignment,
   pickSmartTribute,
 } from './aiCore';
 import { BotStrategy } from './types';
 
-/**
- * Baseline fog-safe Doctrine AI (preserves original expansionist / naval / fortified flavors).
- */
 export const standardStrategy: BotStrategy = {
   id: 'standard',
   name: 'Standard Doctrine',
@@ -25,13 +24,35 @@ export const standardStrategy: BotStrategy = {
   summary: 'Balanced country doctrine AI that respects Fog of War and adapts to country doctrine.',
 
   pickResearch(perception) {
-    if (perception.tech.activeId) return null;
     const preferredOrder: Record<string, string[]> = {
-      expansionist: ['armor_1', 'defense_1', 'air_1', 'armor_2'],
-      naval: ['naval_1', 'air_1', 'defense_1', 'naval_2'],
-      fortified: ['defense_1', 'armor_1', 'defense_2', 'armor_2'],
+      expansionist: [
+        'arm_mbt',
+        'inf_motorized',
+        'sup_towed_arty',
+        'ftr_air_sup',
+        'inf_mechanized',
+        'arm_veteran',
+        'msl_guided',
+      ],
+      naval: [
+        'nav_patrol',
+        'sub_attack',
+        'nav_corvette',
+        'ftr_air_sup',
+        'nav_destroyer',
+        'sub_veteran',
+        'msl_guided',
+      ],
+      fortified: [
+        'inf_national_guard',
+        'sup_mobile_aa',
+        'sup_towed_arty',
+        'arm_mbt',
+        'sup_mobile_sam',
+        'msl_guided',
+      ],
     };
-    const order = preferredOrder[perception.doctrine] ?? ['armor_1', 'defense_1'];
+    const order = preferredOrder[perception.doctrine] ?? ['arm_mbt', 'inf_motorized', 'sup_towed_arty'];
     for (const tid of order) {
       if (canStartResearchPerceived(perception, tid)) return tid;
     }
@@ -50,9 +71,13 @@ export const standardStrategy: BotStrategy = {
           ? 'navalbase'
           : idleProv.buildings.industry < 2
             ? 'industry'
-            : idleProv.buildings.airbase < 1
-              ? 'airbase'
-              : 'fort';
+            : idleProv.buildings.recruiting < 1
+              ? 'recruiting'
+              : idleProv.buildings.army_base < 1
+                ? 'army_base'
+                : idleProv.buildings.airbase < 1
+                  ? 'airbase'
+                  : 'fort';
 
     return canStartBuildPerceived(perception, idleProv.id, bType)
       ? { provinceId: idleProv.id, buildingType: bType }
@@ -61,17 +86,16 @@ export const standardStrategy: BotStrategy = {
 
   pickRecruit(perception, rng) {
     const ownProvs = getOwnProvinces(perception);
-
     const candidates = ownProvs.filter((p) => (p.productionQueueLen ?? 0) < 2);
     if (candidates.length === 0) return null;
     const prov = candidates[Math.floor(rng() * candidates.length)];
 
     const preference: UnitType[] =
       perception.doctrine === 'naval'
-        ? ['submarine', 'cruiser', 'fighter', 'bomber', 'artillery', 'tank', 'infantry']
+        ? ['submarine', 'corvette', 'cruiser', 'fighter', 'artillery', 'tank', 'infantry']
         : perception.doctrine === 'fortified'
-          ? ['artillery', 'tank', 'fighter', 'infantry', 'bomber', 'cruiser']
-          : ['tank', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine'];
+          ? ['artillery', 'sam', 'tank', 'infantry', 'fighter', 'corvette']
+          : ['tank', 'mechanized', 'artillery', 'fighter', 'infantry', 'bomber', 'submarine'];
 
     for (const uType of preference) {
       if (canRecruitPerceived(perception, prov.id, uType)) {
@@ -130,12 +154,12 @@ export const standardStrategy: BotStrategy = {
   },
 
   pickMissile(perception) {
-    return pickBestMissileStrike(perception, false, 320);
+    return pickBestMissileStrike(perception, false, 600);
   },
 
   pickOfficer(perception) {
     const hub = getOwnProvinces(perception).sort((a, b) => b.vpValue - a.vpValue)[0];
-    if (!hub || perception.resources.funds < 460) return null;
+    if (!hub || perception.resources.money < 900) return null;
     const pref =
       perception.doctrine === 'naval'
         ? ['silent_current', 'skywarden', 'logistics_arc']
@@ -151,10 +175,18 @@ export const standardStrategy: BotStrategy = {
   },
 
   pickTribute(perception) {
-    return pickSmartTribute(perception, 460);
+    return pickSmartTribute(perception, 800);
   },
 
   pickAssignOfficer(perception) {
     return pickSmartOfficerAssignment(perception);
+  },
+
+  pickMarketTrade(perception) {
+    return pickSmartMarketTrade(perception, 650);
+  },
+
+  pickLoadout(perception) {
+    return pickSmartLoadout(perception);
   },
 };

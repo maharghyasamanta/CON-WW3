@@ -24,23 +24,73 @@ export type BotStrategyId =
 
 export type UnitType =
   | 'infantry'
+  | 'mechanized'
+  | 'special_forces'
+  | 'recon'
   | 'tank'
   | 'artillery'
   | 'sam'
+  | 'radar'
+  | 'theater_defense'
+  | 'gunship'
+  | 'attack_heli'
   | 'fighter'
+  | 'uav'
   | 'bomber'
+  | 'awacs'
+  | 'stealth_fighter'
+  | 'corvette'
   | 'cruiser'
-  | 'submarine';
+  | 'carrier'
+  | 'submarine'
+  | 'ssbn';
 
 export type Domain = 'land' | 'sea' | 'air';
 
-export type BuildingType = 'industry' | 'airbase' | 'navalbase' | 'fort' | 'antiair' | 'silo';
+export type ResourceKey =
+  | 'supplies'
+  | 'components'
+  | 'fuel'
+  | 'electronics'
+  | 'rare'
+  | 'manpower'
+  | 'money';
 
-export type MissileKind = 'conventional' | 'nuclear';
+export type TradeableResourceKey = 'supplies' | 'components' | 'fuel' | 'electronics' | 'rare';
+
+export type BuildingType =
+  | 'industry'
+  | 'recruiting'
+  | 'army_base'
+  | 'airbase'
+  | 'navalbase'
+  | 'fort'
+  | 'antiair'
+  | 'silo';
+
+export type MissileKind = 'conventional' | 'ballistic' | 'cruise' | 'chemical' | 'nuclear' | 'icbm';
+
+export type LoadoutId =
+  | 'standard'
+  | 'medical_care'
+  | 'engineering_teams'
+  | 'crew_training'
+  | 'heavy_loadouts';
 
 export type DiplomaticStatus = 'war' | 'peace' | 'pact' | 'coalition';
 
-export type TechBranch = 'armor' | 'air' | 'naval' | 'defense';
+export type TechBranch =
+  | 'infantry'
+  | 'armored'
+  | 'support'
+  | 'helicopters'
+  | 'fighters'
+  | 'heavies'
+  | 'navy'
+  | 'submarines'
+  | 'missiles'
+  | 'elite'
+  | 'loadouts';
 
 export type AiDoctrine = 'expansionist' | 'naval' | 'fortified';
 
@@ -63,26 +113,33 @@ export interface OfficerDef {
   name: string;
   callsign: string;
   bonusKind: OfficerBonusKind;
-  bonusPerLevel: number; // e.g., 0.12 = +12% per level
-  costFunds: number;
+  bonusPerLevel: number;
+  costMoney: number;
   costRare: number;
   description: string;
 }
 
 export interface OfficerInstance {
-  id: string; // matches OfficerDef.id
+  id: string;
   owner: FactionId;
   provinceId: string;
-  level: number; // 1..5
+  level: number;
   xp: number;
 }
 
 export interface Resources {
-  funds: number;
   supplies: number;
+  components: number;
   fuel: number;
-  manpower: number;
+  electronics: number;
   rare: number;
+  manpower: number;
+  money: number;
+}
+
+export interface MarketState {
+  prices: Record<TradeableResourceKey, number>;
+  volumeWindow: Record<TradeableResourceKey, number>;
 }
 
 export interface FlagStyle {
@@ -120,23 +177,26 @@ export interface ProvinceDef {
   isCapital?: boolean;
   isCoastal?: boolean;
   vpValue: number;
+  population?: number;
+  resourceSpecialty?: TradeableResourceKey;
   initialOwner: FactionId;
   baseIncome: Partial<Resources>;
   neighbors: string[];
   seaNeighbors?: string[];
-  polygon: Array<[number, number]>; // [lat, lng] primary outer ring
-  polygons?: Array<Array<[number, number]>>; // [lat, lng] full MultiPolygon outer rings
+  polygon: Array<[number, number]>;
+  polygons?: Array<Array<[number, number]>>;
 }
 
 export interface ProvinceState {
   id: string;
   owner: FactionId;
-  hp: number; // province morale 0..100 (scales income & stability)
+  hp: number; // province morale 0..100 (scales income & insurgency risk < 34%)
   maxHp: number;
-  buildings: Record<BuildingType, number>; // level 0..3
+  buildings: Record<BuildingType, number>; // level 0..5
   captureProgress: number; // 0..100
   capturingBy: FactionId | null;
   underAttackTimer: number;
+  rallyProvinceId: string | null;
   productionQueue: ProductionItem[];
 }
 
@@ -159,70 +219,88 @@ export interface UnitDef {
   maxHp: number;
   attack: number;
   defense: number;
-  speed: number; // normalized map distance / sec
-  range?: number; // 0/undefined = melee same province, 1 = bombard adjacent provinces
-  antiAirPower?: number; // interception rating vs aircraft & missiles
+  speed: number;
+  range?: number;
+  visionRange?: number; // extra hops beyond adjacent (e.g. Radar / AWACS / UAV)
+  antiAirPower?: number;
+  stealth?: boolean;
   role: string;
-  bonusVs: Partial<Record<UnitType, number>>; // multiplier bonus
+  bonusVs: Partial<Record<UnitType, number>>;
   requiresBuilding?: { type: BuildingType; level: number };
   requiresTech?: string;
 }
 
 export interface UnitEntity {
   id: string;
+  name: string;
   type: UnitType;
   owner: FactionId;
   provinceId: string;
-  // Smooth world coords (lat/lng)
   lat: number;
   lng: number;
-  heading: number; // radians
+  heading: number;
   hp: number;
   maxHp: number;
-  path: string[]; // queue of destination province IDs
-  moveProgress: number; // 0..1 along current edge
+  size: number; // regiment/element count inside this named army (1..N)
+  loadout: LoadoutId;
+  boostActive: boolean;
+  path: string[];
+  moveProgress: number;
   fromProvinceId: string | null;
   toProvinceId: string | null;
   attackCooldown: number;
   hitFlash: number;
-  vetRank: number; // 0..3
+  vetRank: number;
   kills: number;
   targetUnitId: string | null;
   smokeTimer: number;
+}
+
+export interface TechEffects {
+  attackMult?: Record<string, number>;
+  hpMult?: Record<string, number>;
+  incomeMult?: number;
+  speedMult?: number;
+  fortBonus?: number;
+  visionBonus?: number;
+  unlocksUnit?: UnitType;
+  unlocksMissile?: MissileKind;
+  unlocksLoadout?: LoadoutId;
+  unlocksNuclear?: boolean;
 }
 
 export interface TechNode {
   id: string;
   name: string;
   branch: TechBranch;
-  tier: 1 | 2;
+  lineId: string; // track / unit family inside branch tab
+  lineName: string;
+  unlockDay: number; // minimum game day required (1..7)
+  tier: number;
   description: string;
-  costFunds: number;
-  costRare: number;
+  cost: Partial<Resources>;
   researchSec: number;
-  requires?: string;
-  effects: {
-    attackMult?: Record<string, number>;
-    hpMult?: Record<string, number>;
-    incomeMult?: number;
-    speedMult?: number;
-    fortBonus?: number;
-    unlocksNuclear?: boolean;
-  };
+  requires: string[]; // prerequisite tech IDs (connected by arrows)
+  unlocksLabel: string;
+  effects: TechEffects;
+}
+
+export interface ActiveTechSlot {
+  techId: string;
+  remainingSec: number;
+  totalSec: number;
 }
 
 export interface TechState {
   unlocked: string[];
-  activeId: string | null;
-  remainingSec: number;
-  totalSec: number;
+  activeSlots: ActiveTechSlot[]; // max 2 concurrent slots
 }
 
 export interface NationState {
   id: FactionId;
   resources: Resources;
   tech: TechState;
-  relations: Record<FactionId, number>; // -100 to 100
+  relations: Record<FactionId, number>;
   diplomacy: Record<FactionId, DiplomaticStatus>;
   aiTimer: number;
   botId?: BotStrategyId;
@@ -289,11 +367,14 @@ export interface GameState {
   gameMode: GameMode;
   commanderName: string;
   playerFaction: FactionId;
-  simTimeSec: number; // total elapsed game seconds
+  rngSeed: number;
+  rngState: number;
+  simTimeSec: number;
   day: number;
   hour: number;
-  speed: GameSpeed; // 0 = paused sim
+  speed: GameSpeed;
   vpTarget: number;
+  market: MarketState;
   nations: Record<FactionId, NationState>;
   provinces: Record<string, ProvinceState>;
   units: UnitEntity[];
@@ -302,9 +383,10 @@ export interface GameState {
   events: GameEvent[];
   selectedProvinceId: string | null;
   selectedUnitId: string | null;
-  trauma: number; // camera shake trauma 0..1
+  trauma: number;
   endSnapshot: CampaignStats | null;
   nextEntitySeq: number;
+  nextArmySeq: number;
 }
 
 export interface GlobalRankingEntry {
