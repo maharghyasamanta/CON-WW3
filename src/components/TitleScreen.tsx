@@ -40,7 +40,7 @@ export function TitleScreen({
   const [imgError, setImgError] = useState(false);
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#12304a]">
+    <div className="relative h-full w-full overflow-y-auto overflow-x-hidden theater-scroll bg-[#12304a]">
       {/* Full-bleed painterly key art matching Conflict of Nations WW3 */}
       {!imgError && (
         <img
@@ -72,19 +72,19 @@ export function TitleScreen({
       </div>
 
       {/* Center Command Emblem & Launch Panel */}
-      <main className="relative z-10 flex h-full w-full flex-col items-center justify-center px-4 pb-10 pt-16">
+      <main className="relative z-10 flex min-h-full w-full flex-col items-center justify-center px-4 pb-10 pt-[88px]">
         <div
-          className="relative flex w-full max-w-[500px] flex-col items-center rounded-xl border border-sky-200/35 px-6 pb-5 pt-[124px] shadow-2xl"
+          className="relative flex w-full max-w-[540px] flex-col items-center rounded-xl border border-sky-200/35 px-6 pb-5 pt-[84px] shadow-2xl"
           style={{
             background: 'linear-gradient(180deg, rgba(22, 46, 66, 0.94) 0%, rgba(13, 28, 42, 0.97) 100%)',
             boxShadow: '0 24px 64px rgba(0,0,0,0.65), 0 0 0 1px rgba(125,211,252,0.18)',
           }}
         >
           {/* Iconic Circular Radar / Crest Lockup overlapping top edge */}
-          <div className="absolute -top-[100px] left-1/2 -translate-x-1/2">
+          <div className="absolute -top-[70px] left-1/2 -translate-x-1/2">
             <svg
-              width="210"
-              height="210"
+              width="148"
+              height="148"
               viewBox="0 0 210 210"
               role="img"
               aria-label="Iron Meridian World War 3"
@@ -241,17 +241,22 @@ export function TitleScreen({
             {/* Faction Selector (campaign) OR Per-Country Bot Picker (spectator) */}
             {gameMode === 'campaign' ? (
               <div>
-                <div className="mb-1 text-center font-display text-xs font-semibold tracking-wider text-slate-300">
-                  Select Nation Command
+                <div className="mb-1.5 flex items-center justify-center gap-2 font-display text-xs font-semibold tracking-wider text-slate-300">
+                  <span>Select Nation Command</span>
+                  <span className="font-mono-nums text-[10px] font-normal text-sky-300">
+                    ({PLAYABLE_FACTIONS.length} nations)
+                  </span>
                 </div>
                 <div
-                  className="grid max-h-[152px] grid-cols-2 gap-1.5 overflow-y-auto theater-scroll pr-1 sm:grid-cols-3"
+                  className="grid grid-cols-2 gap-1.5 p-0.5 sm:grid-cols-3"
                   role="radiogroup"
                   aria-label="Select Nation Command"
                 >
-                  {PLAYABLE_FACTIONS.map((fid) => {
+                  {PLAYABLE_FACTIONS.map((fid, idx) => {
                     const def = getFactionDef(fid);
                     const active = fid === selectedFaction;
+                    const isLastOrphan =
+                      idx === PLAYABLE_FACTIONS.length - 1 && PLAYABLE_FACTIONS.length % 3 === 1;
                     return (
                       <button
                         key={fid}
@@ -259,22 +264,32 @@ export function TitleScreen({
                         role="radio"
                         aria-checked={active}
                         onClick={() => onFactionChange(fid)}
-                        className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 ${
+                          isLastOrphan ? 'sm:col-start-2' : ''
+                        } ${
                           active
-                            ? 'border-sky-300 bg-sky-500/25 text-white'
-                            : 'border-slate-500/40 bg-slate-900/50 text-slate-300 hover:border-slate-400/70 hover:text-white'
+                            ? 'border-sky-300 bg-sky-500/25 text-white shadow-[0_0_0_1px_rgba(125,211,252,0.35)]'
+                            : 'border-slate-500/40 bg-slate-900/55 text-slate-300 hover:border-slate-300/70 hover:text-white'
                         }`}
                       >
-                        <span
-                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
-                          style={{ backgroundColor: def.color }}
-                        />
-                        <span className="truncate">{def.name}</span>
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm border border-white/40"
+                            style={{ backgroundColor: def.color }}
+                          />
+                          <span className="truncate">{def.name}</span>
+                        </span>
+                        <span className="font-mono-nums text-[9px] text-slate-400">
+                          {def.shortName}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
                 <p className="mt-1.5 text-center text-xs leading-snug text-slate-300/90">
+                  <span className="font-semibold text-sky-200">
+                    {getFactionDef(selectedFaction).name}:
+                  </span>{' '}
                   {getFactionDef(selectedFaction).description}
                 </p>
               </div>
@@ -357,12 +372,10 @@ export function TitleScreen({
             </div>
           </div>
         </div>
+        <div className="mt-4 text-center text-xs font-medium tracking-wide text-slate-200/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+          Click Province or Unit to Command · WASD / Drag Pan · Scroll Zoom · Space Pause · Enter Start
+        </div>
       </main>
-
-      {/* Single flat control hint in bottom safe margin */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 text-center text-xs font-medium tracking-wide text-slate-200/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
-        Click Province or Unit to Command · WASD / Drag Pan · Scroll Zoom · Space Pause · Enter Start
-      </div>
     </div>
   );
 }

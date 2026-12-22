@@ -684,3 +684,24 @@ test('Stage 9 migrateCampaignSave upgrades legacy v1 saves cleanly', () => {
   assert.equal(migrated.provinces.ind_delhi.buildings.silo, 0);
   assert.ok(migrated.nations.pakistan.botId);
 });
+
+test('all 10 playable countries initialize cleanly and single-province nations start with artillery', () => {
+  for (const faction of PLAYABLE_FACTIONS) {
+    const state = createInitialGameState(faction, `Cmdr_${faction}`);
+    assert.equal(state.playerFaction, faction);
+    assert.ok(state.selectedProvinceId, `${faction} must select a starting capital`);
+    assert.equal(state.provinces[state.selectedProvinceId]?.owner, faction);
+    assert.ok(
+      state.units.some((u) => u.owner === faction),
+      `${faction} must start with at least one unit`
+    );
+    const ownedCount = Object.values(state.provinces).filter((p) => p.owner === faction).length;
+    if (ownedCount === 1) {
+      assert.ok(
+        state.units.some((u) => u.owner === faction && u.type === 'artillery'),
+        `Single-province nation ${faction} should start with artillery for viable defense`
+      );
+    }
+  }
+});
+

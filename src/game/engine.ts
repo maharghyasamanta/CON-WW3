@@ -326,6 +326,7 @@ export function createInitialGameState(
       if (secondary) spawnUnit(state, fid, 'infantry', secondary.id);
     } else {
       spawnUnit(state, fid, 'infantry', capId);
+      spawnUnit(state, fid, 'artillery', capId);
       if (capDef?.isCoastal && capDef.seaNeighbors && capDef.seaNeighbors.length > 0) {
         spawnUnit(state, fid, 'submarine', capDef.seaNeighbors[0]);
       }

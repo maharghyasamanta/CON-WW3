@@ -168,6 +168,10 @@ export default function App() {
     clearCampaignSave();
     saveCampaign(fresh);
     setHasSavedGame(true);
+    const capDef = fresh.selectedProvinceId ? PROVINCE_MAP[fresh.selectedProvinceId] : undefined;
+    if (capDef) {
+      setFocusTarget((prev) => ({ lat: capDef.lat, lng: capDef.lng, seq: (prev?.seq ?? 0) + 1 }));
+    }
     tacticalAudio.playSelect();
     (document.activeElement as HTMLElement | null)?.blur?.();
     syncUi();
@@ -190,13 +194,17 @@ export default function App() {
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const st = stateRef.current;
 
-      if (st.phase === 'title' && (e.key === 'Enter' || e.key === ' ')) {
-        e.preventDefault();
-        startNewCampaign();
+      if (st.phase === 'title') {
+        if (tag === 'BUTTON' || target?.getAttribute('role') === 'radio') return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          startNewCampaign();
+        }
         return;
       }
 
