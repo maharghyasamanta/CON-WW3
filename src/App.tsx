@@ -886,6 +886,7 @@ export default function App() {
             gameState={gameState}
             provinceId={gameState.selectedProvinceId}
             selectedUnitIds={activeSelectedIds}
+            artStyle={artStyle}
             onClose={() => {
               stateRef.current.selectedProvinceId = null;
               syncUi();

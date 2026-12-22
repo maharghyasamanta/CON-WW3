@@ -125,27 +125,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
               }`}
             >
-              <div className="relative h-16 w-full overflow-hidden rounded-lg border border-slate-600 bg-[#2d4c6b]">
-                <div className="absolute right-0 top-0 h-full w-3/5 rounded-bl-3xl bg-[#2f6333] border-l-2 border-white/80" />
-                <div className="absolute right-2 top-2 h-7 w-9 rounded-full bg-[#5b4f39]/80" />
-                <div className="absolute right-6 top-7 h-2 w-10 -rotate-12 bg-white/40" />
-                <div className="absolute right-4 top-6 h-3 w-3 rotate-45 bg-emerald-400 border border-white" />
-                <div className="absolute left-2 bottom-1.5 text-[9px] font-bold text-sky-200/80">
-                  OPS
+              <div className="relative h-16 w-full overflow-hidden rounded-lg border border-slate-500 bg-gradient-to-br from-[#0e2036] via-[#1c3e5e] to-[#0a192c]">
+                <div className="absolute left-0 top-0 h-full w-[54%] rounded-br-2xl bg-gradient-to-br from-[#d7ccb0] via-[#8d8a69] to-[#63604a] border-r-2 border-white shadow-[2px_0_10px_rgba(255,255,255,0.65)]" />
+                <div className="absolute right-0 top-0 h-full w-[46%] bg-gradient-to-br from-[#232f3d]/80 to-[#111924]/90" />
+                <div className="absolute left-5 top-6 h-3 w-3 rotate-45 bg-amber-600 border border-white/90 shadow" />
+                <div className="absolute left-11 top-3 h-2.5 w-2.5 rotate-45 bg-sky-700 border border-white/90 shadow" />
+                <div className="absolute right-2 bottom-1.5 text-[9px] font-bold text-slate-300/80">
+                  SAT
                 </div>
               </div>
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-1.5 text-xs font-bold">
                     <Shield className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>Military Tactical View</span>
+                    <span>Satellite Tactical View</span>
                   </div>
                   <p
                     className={`mt-0.5 text-[11px] leading-snug ${
                       isTactical ? 'text-slate-400' : 'text-slate-500'
                     }`}
                   >
-                    Deep slate sea, terrain relief, hex urban grids, and crossing bridges.
+                    Satellite terrain relief, dark fog-of-war, glowing borders, street grids & diamonds.
                   </p>
                 </div>
                 {artStyle === 'tactical' && (

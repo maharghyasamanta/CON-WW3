@@ -23,6 +23,7 @@ import {
   isHostile,
 } from '../game/rules';
 import { FactionId, GameState, MapArtStyle, UnitEntity } from '../game/types';
+import worldTerrainUrl from '../assets/images/world_terrain_base_1797933768396.jpg';
 
 interface TheaterCanvasProps {
   stateRef: React.MutableRefObject<GameState>;
@@ -227,66 +228,474 @@ function blendHex(hexA: string, hexB: string, ratioB: number): string {
 
 function drawFlagMini(ctx: CanvasRenderingContext2D, x: number, y: number, factionId: FactionId) {
   const def = getFactionDef(factionId);
-  const style = def.flagStyle;
   ctx.save();
   ctx.translate(x, y);
 
-  const w = 13;
-  const h = 8.5;
+  const w = 15;
+  const h = 10;
+
+  if (factionId === 'nepal') {
+    ctx.fillStyle = '#DC143C';
+    ctx.strokeStyle = '#003893';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(1, 0.5);
+    ctx.lineTo(10, 5);
+    ctx.lineTo(5, 5);
+    ctx.lineTo(11.5, 9.5);
+    ctx.lineTo(1, 9.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(3.8, 3.6, 1.0, 0, Math.PI * 2);
+    ctx.arc(3.8, 7.3, 1.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
   ctx.fillStyle = def.color;
   ctx.fillRect(0, 0, w, h);
 
-  if (style && style.bands.length > 0) {
-    if (style.layout === 'horizontal') {
-      const bandH = h / style.bands.length;
-      style.bands.forEach((col, i) => {
-        ctx.fillStyle = col;
-        ctx.fillRect(0, i * bandH, w, bandH + 0.2);
-      });
-    } else if (style.layout === 'vertical') {
-      const bandW = w / style.bands.length;
-      style.bands.forEach((col, i) => {
-        ctx.fillStyle = col;
-        ctx.fillRect(i * bandW, 0, bandW + 0.2, h);
-      });
-    } else {
-      ctx.fillStyle = style.bands[0];
-      ctx.fillRect(0, 0, w, h);
-    }
-
-    const eColor = style.emblemColor ?? '#ffffff';
-    ctx.fillStyle = eColor;
-    if (style.emblem === 'dot') {
-      ctx.beginPath();
-      ctx.arc(w / 2, h / 2, 1.9, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (style.emblem === 'diamond') {
-      ctx.beginPath();
-      ctx.moveTo(w / 2, 1.5);
-      ctx.lineTo(w / 2 + 2.4, h / 2);
-      ctx.lineTo(w / 2, h - 1.5);
-      ctx.lineTo(w / 2 - 2.4, h / 2);
-      ctx.closePath();
-      ctx.fill();
-    } else if (style.emblem === 'bar-left') {
-      ctx.fillRect(0, 0, 3.2, h);
-      ctx.beginPath();
-      ctx.arc(7.8, h / 2, 1.9, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (style.emblem === 'crescent') {
-      ctx.beginPath();
-      ctx.arc(w / 2, h / 2, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = style.bands[0];
-      ctx.beginPath();
-      ctx.arc(w / 2 + 0.9, h / 2, 1.8, 0, Math.PI * 2);
-      ctx.fill();
+  switch (factionId) {
+    case 'india':
+      ctx.fillStyle = '#FF9933'; ctx.fillRect(0, 0, w, h / 3);
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, h / 3, w, h / 3);
+      ctx.fillStyle = '#138808'; ctx.fillRect(0, (h * 2) / 3, w, h / 3);
+      ctx.strokeStyle = '#000080'; ctx.lineWidth = 0.7;
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, 1.3, 0, Math.PI * 2); ctx.stroke();
+      break;
+    case 'pakistan':
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, 3.8, h);
+      ctx.fillStyle = '#01411C'; ctx.fillRect(3.8, 0, w - 3.8, h);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath(); ctx.arc(9.4, 5, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#01411C';
+      ctx.beginPath(); ctx.arc(10.2, 4.5, 1.9, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'bangladesh':
+      ctx.fillStyle = '#006A4E'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#F42A41';
+      ctx.beginPath(); ctx.arc(6.6, 5, 2.5, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'china':
+      ctx.fillStyle = '#EE1C25'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#FFFF00';
+      ctx.beginPath(); ctx.arc(3.0, 3.0, 1.35, 0, Math.PI * 2); ctx.fill();
+      ctx.fillRect(5.2, 1.3, 0.8, 0.8); ctx.fillRect(6.1, 2.5, 0.8, 0.8);
+      ctx.fillRect(6.0, 3.9, 0.8, 0.8); ctx.fillRect(5.1, 5.0, 0.8, 0.8);
+      break;
+    case 'japan':
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#BC002D';
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, 2.8, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'south_korea':
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#CD2E3A';
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, 2.2, Math.PI, 0); ctx.fill();
+      ctx.fillStyle = '#0047A0';
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, 2.2, 0, Math.PI); ctx.fill();
+      break;
+    case 'north_korea':
+      ctx.fillStyle = '#024FA2'; ctx.fillRect(0, 0, w, 1.8); ctx.fillRect(0, h - 1.8, w, 1.8);
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 1.8, w, 0.6); ctx.fillRect(0, h - 2.4, w, 0.6);
+      ctx.fillStyle = '#ED1C27'; ctx.fillRect(0, 2.4, w, h - 4.8);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath(); ctx.arc(5.2, h / 2, 2.0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ED1C27';
+      ctx.beginPath(); ctx.arc(5.2, h / 2, 1.0, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'taiwan':
+      ctx.fillStyle = '#FE0000'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#000095'; ctx.fillRect(0, 0, 7.5, 5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath(); ctx.arc(3.75, 2.5, 1.6, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'bhutan':
+      ctx.fillStyle = '#FFCC33'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#FF4E12';
+      ctx.beginPath(); ctx.moveTo(w, 0); ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(4.5, 7.5); ctx.lineTo(10.5, 2.5); ctx.stroke();
+      break;
+    case 'sri_lanka':
+      ctx.fillStyle = '#FFBE29'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#00534E'; ctx.fillRect(0.8, 0.8, 2.1, h - 1.6);
+      ctx.fillStyle = '#EB7400'; ctx.fillRect(2.9, 0.8, 2.1, h - 1.6);
+      ctx.fillStyle = '#8D153A'; ctx.fillRect(5.6, 0.8, w - 6.4, h - 1.6);
+      ctx.fillStyle = '#FFBE29'; ctx.fillRect(8.4, 3.6, 3.2, 2.8);
+      break;
+    case 'maldives':
+      ctx.fillStyle = '#D21034'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#007E3A'; ctx.fillRect(2.5, 2.4, w - 5, h - 4.8);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath(); ctx.arc(8.0, h / 2, 1.6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#007E3A';
+      ctx.beginPath(); ctx.arc(8.6, h / 2, 1.4, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'philippines':
+      ctx.fillStyle = '#0038A8'; ctx.fillRect(0, 0, w, h / 2);
+      ctx.fillStyle = '#CE1126'; ctx.fillRect(0, h / 2, w, h / 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(7, h / 2); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#FCD116';
+      ctx.beginPath(); ctx.arc(2.5, h / 2, 1.2, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'malaysia':
+      for (let i = 0; i < 7; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#CC0001' : '#FFFFFF';
+        ctx.fillRect(0, (h / 7) * i, w, h / 7 + 0.2);
+      }
+      ctx.fillStyle = '#010066'; ctx.fillRect(0, 0, 7.6, h * 0.56);
+      ctx.fillStyle = '#FFCC00';
+      ctx.beginPath(); ctx.arc(3.0, 2.8, 1.4, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'indonesia':
+      ctx.fillStyle = '#CE1126'; ctx.fillRect(0, 0, w, h / 2);
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, h / 2, w, h / 2);
+      break;
+    case 'vietnam':
+      ctx.fillStyle = '#DA251D'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#FFFF00';
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, 2.2, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'kazakhstan':
+      ctx.fillStyle = '#00AFCA'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#FEC50C'; ctx.fillRect(1, 1, 1, h - 2);
+      ctx.beginPath(); ctx.arc(8.2, h / 2 - 0.3, 2.0, 0, Math.PI * 2); ctx.fill();
+      break;
+    default: {
+      const style = def.flagStyle;
+      if (style && style.bands.length > 0) {
+        if (style.layout === 'horizontal') {
+          const bandH = h / style.bands.length;
+          style.bands.forEach((col, i) => {
+            ctx.fillStyle = col;
+            ctx.fillRect(0, i * bandH, w, bandH + 0.25);
+          });
+        } else if (style.layout === 'vertical') {
+          const bandW = w / style.bands.length;
+          style.bands.forEach((col, i) => {
+            ctx.fillStyle = col;
+            ctx.fillRect(i * bandW, 0, bandW + 0.25, h);
+          });
+        } else {
+          ctx.fillStyle = style.bands[0];
+          ctx.fillRect(0, 0, w, h);
+        }
+        if (style.emblem === 'dot') {
+          ctx.fillStyle = style.emblemColor ?? '#ffffff';
+          ctx.beginPath(); ctx.arc(w / 2, h / 2, 1.8, 0, Math.PI * 2); ctx.fill();
+        } else if (style.emblem === 'bar-left') {
+          ctx.fillStyle = style.emblemColor ?? '#ff0000';
+          ctx.fillRect(0, 0, 3.8, h);
+        } else if (style.emblem === 'crescent') {
+          ctx.fillStyle = style.emblemColor ?? '#ffffff';
+          ctx.beginPath(); ctx.arc(w / 2, h / 2, 2.0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = style.bands[0];
+          ctx.beginPath(); ctx.arc(w / 2 + 0.8, h / 2, 1.7, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      break;
     }
   }
 
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.38)';
-  ctx.lineWidth = 0.7;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.lineWidth = 0.65;
   ctx.strokeRect(0, 0, w, h);
+  ctx.restore();
+}
+
+function drawAerialCityGrid(ctx: CanvasRenderingContext2D, x: number, y: number, isCapital: boolean, seedVal: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  const angle = ((seedVal % 7) - 3) * 0.14;
+  ctx.rotate(angle);
+
+  const rx = isCapital ? 21 : 14;
+  const ry = isCapital ? 15 : 10.5;
+
+  // Soft sunlit urban footprint halo (matches CoN:WW3 city texture)
+  const rad = ctx.createRadialGradient(0, 0, 2, 0, 0, rx * 1.15);
+  rad.addColorStop(0, 'rgba(232, 224, 198, 0.56)');
+  rad.addColorStop(0.55, 'rgba(196, 188, 162, 0.28)');
+  rad.addColorStop(1, 'rgba(196, 188, 162, 0)');
+  ctx.fillStyle = rad;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx * 1.2, ry * 1.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Organic city block footprints
+  const step = isCapital ? 4.4 : 4.0;
+  for (let gx = -rx * 0.78; gx <= rx * 0.72; gx += step) {
+    for (let gy = -ry * 0.72; gy <= ry * 0.68; gy += step) {
+      const distNorm = Math.hypot(gx / rx, gy / ry);
+      if (distNorm > 0.88) continue;
+      const hash = Math.abs(Math.sin(gx * 12.9898 + gy * 78.233 + seedVal) * 43758.5453) % 1;
+      if (hash < 0.22 && distNorm > 0.4) continue;
+      const bw = step * (0.58 + (hash * 0.2));
+      const bh = step * (0.54 + ((1 - hash) * 0.2));
+      ctx.fillStyle = distNorm < 0.4 ? 'rgba(238, 232, 212, 0.72)' : 'rgba(182, 176, 154, 0.48)';
+      ctx.fillRect(gx - bw / 2, gy - bh / 2, bw, bh);
+      ctx.strokeStyle = 'rgba(58, 56, 48, 0.42)';
+      ctx.lineWidth = 0.4;
+      ctx.strokeRect(gx - bw / 2, gy - bh / 2, bw, bh);
+    }
+  }
+
+  // Faint main arterial streets
+  ctx.strokeStyle = 'rgba(248, 245, 232, 0.52)';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  ctx.moveTo(-rx * 0.9, 0);
+  ctx.lineTo(rx * 0.9, 0);
+  ctx.moveTo(0, -ry * 0.9);
+  ctx.lineTo(0, ry * 0.9);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawTacticalUnitMiniature(
+  ctx: CanvasRenderingContext2D,
+  unit: UnitEntity,
+  isSelected: boolean,
+  isPlayer: boolean,
+  isHostileUnit: boolean,
+  time: number,
+  offsetX = 0,
+  offsetY = 0,
+  stackRegiments = 1,
+  stackHpPct?: number
+) {
+  const pos = project(unit.lat, unit.lng);
+  const def = UNIT_DEFS[unit.type];
+  ctx.save();
+  ctx.translate(pos.x + offsetX, pos.y + offsetY);
+
+  // Ground drop shadow
+  ctx.fillStyle = 'rgba(5, 12, 22, 0.46)';
+  ctx.beginPath();
+  ctx.ellipse(-2, 7.5, def.domain === 'sea' ? 14 : 11, 4.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (isSelected) {
+    const pulse = 1 + Math.sin(time * 5.5) * 0.08;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.ellipse(0, 6, 17 * pulse, 7 * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Draw shaded 3D-style miniature figure left/above badge
+  ctx.save();
+  ctx.translate(-7, 2);
+  if (unit.hitFlash > 0.15) {
+    ctx.shadowColor = '#ef4444';
+    ctx.shadowBlur = 10;
+  }
+
+  if (def.domain === 'sea') {
+    if (unit.type === 'submarine' || unit.type === 'ssbn') {
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, 11, 3.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(-2, -3.5, 4.5, 4);
+      ctx.strokeRect(-2, -3.5, 4.5, 4);
+    } else {
+      // Shaded warship hull + bridge superstructure
+      ctx.fillStyle = '#475569';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-12, 1);
+      ctx.lineTo(13, 0.5);
+      ctx.lineTo(9.5, 5.2);
+      ctx.lineTo(-10, 5.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(-4, -3.8, 7.5, 4.8);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(-1.5, -6.2, 3.0, 2.5);
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(4, -0.5);
+      ctx.lineTo(9.5, -2.5);
+      ctx.stroke();
+    }
+  } else if (def.domain === 'air') {
+    // Sleek shaded aircraft hovering slightly above shadow
+    ctx.translate(0, -6);
+    ctx.fillStyle = '#94a3b8';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 0.85;
+    if (unit.type === 'gunship' || unit.type === 'attack_heli') {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 6.5, 3.0, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(-10, -0.8, 5, 1.8);
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-9, -4.5);
+      ctx.lineTo(9, -4.5);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(10, -1);
+      ctx.lineTo(-6, -7.5);
+      ctx.lineTo(-2.5, -0.5);
+      ctx.lineTo(-6, 6.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.moveTo(10, -1);
+      ctx.lineTo(-2.5, -0.5);
+      ctx.lineTo(-6, -7.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (
+    unit.type === 'tank' ||
+    unit.type === 'tank_destroyer' ||
+    unit.type === 'artillery' ||
+    unit.type === 'towed_artillery' ||
+    unit.type === 'sam' ||
+    unit.type === 'mobile_aa' ||
+    unit.type === 'theater_defense'
+  ) {
+    // Shaded armored MBT / artillery vehicle
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.roundRect(-9.5, 1.5, 17, 5, 2.2);
+    ctx.fill();
+    ctx.fillStyle = '#64748b';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(-9.5, 2);
+    ctx.lineTo(-6.5, -2.2);
+    ctx.lineTo(5.5, -2.2);
+    ctx.lineTo(8.5, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Turret + elevated barrel
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-3.8, -5.2, 6.8, 3.4);
+    ctx.strokeRect(-3.8, -5.2, 6.8, 3.4);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(2.5, -3.5);
+    if (unit.type === 'artillery' || unit.type === 'towed_artillery' || unit.type === 'sam' || unit.type === 'mobile_aa' || unit.type === 'theater_defense') {
+      ctx.lineTo(10.5, -9.2);
+    } else {
+      ctx.lineTo(11.0, -3.5);
+    }
+    ctx.stroke();
+  } else {
+    // Iconic CoN:WW3 Infantry miniature + wheeled armored APC behind!
+    ctx.fillStyle = '#475569';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(-1.5, 3);
+    ctx.lineTo(1.0, -0.5);
+    ctx.lineTo(8.5, -0.5);
+    ctx.lineTo(9.8, 4.5);
+    ctx.lineTo(-0.5, 4.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(1.5, 5.2, 1.5, 0, Math.PI * 2);
+    ctx.arc(4.8, 5.2, 1.5, 0, Math.PI * 2);
+    ctx.arc(7.8, 5.2, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Standing soldier silhouette on left
+    ctx.fillStyle = '#2d4a5a';
+    ctx.fillRect(-6.5, -7.5, 4.2, 8.2);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-6.6, 0.2, 1.8, 5.0);
+    ctx.fillRect(-4.0, 0.2, 1.8, 5.0);
+    ctx.fillStyle = '#cbd5e1'; // shoulder / highlight
+    ctx.fillRect(-6.4, -7.5, 4.0, 2.0);
+    // Helmet
+    ctx.fillStyle = '#47687a';
+    ctx.beginPath();
+    ctx.arc(-4.4, -9.8, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 0.6;
+    ctx.stroke();
+    // Rifle
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-5.0, -4.2);
+    ctx.lineTo(2.4, -5.8);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Floating Flag + Angled Emerald/Crimson/Steel Stack Badge (exact match to CoN:WW3!)
+  const bx = 5;
+  const by = -7;
+  drawFlagMini(ctx, bx + 2, by - 9.5, unit.owner);
+
+  const badgeBg = isHostileUnit ? '#b91c1c' : isPlayer ? '#2e7d32' : '#0369a1';
+  const badgeW = stackRegiments >= 10 ? 25 : 21;
+  const badgeH = 12;
+
+  ctx.save();
+  ctx.fillStyle = badgeBg;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.lineWidth = 1.0;
+  ctx.beginPath();
+  ctx.roundRect(bx, by + 1, badgeW, badgeH, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Small diamond emblem icon left of count
+  ctx.save();
+  ctx.translate(bx + 5.8, by + 7);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(-2.4, -2.4, 4.8, 4.8);
+  ctx.restore();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 8.5px "Inter", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${stackRegiments}`, bx + badgeW - 6.8, by + 7.2);
+
+  // Subtle HP strip along bottom edge of badge
+  const hpPct = stackHpPct ?? Math.max(0, Math.min(1, unit.hp / Math.max(1, unit.maxHp)));
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+  ctx.fillRect(bx, by + badgeH + 1.5, badgeW, 2.0);
+  ctx.fillStyle = hpPct > 0.55 ? '#4ade80' : hpPct > 0.28 ? '#fbbf24' : '#f87171';
+  ctx.fillRect(bx, by + badgeH + 1.5, badgeW * hpPct, 2.0);
+  ctx.restore();
+
   ctx.restore();
 }
 
@@ -609,6 +1018,7 @@ export function TheaterCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const terrainImgRef = useRef<HTMLImageElement | null>(null);
   const artStyleRef = useRef<MapArtStyle>(artStyle);
   artStyleRef.current = artStyle;
   const commandModeRef = useRef(commandMode);
@@ -655,6 +1065,16 @@ export function TheaterCanvas({
     onClearCommandMode,
     onTickVisuals,
   };
+
+  useEffect(() => {
+    const img = new Image();
+    img.src = worldTerrainUrl;
+    img.onload = () => {
+      terrainImgRef.current = img;
+      invalidateCachesRef.current();
+      requestDrawRef.current();
+    };
+  }, []);
 
   useEffect(() => {
     invalidateCachesRef.current();
@@ -947,41 +1367,45 @@ export function TheaterCanvas({
       if (!octx) return off;
 
       if (tactical) {
-        // Deep tactical slate-blue ocean with maritime chart grid
-        octx.fillStyle = '#2d4c6b';
-        octx.fillRect(0, 0, BASE_W, BASE_H);
+        // Real photorealistic satellite terrain & ocean bathymetry cropped to MAP_BOUNDS
+        const satImg = terrainImgRef.current;
+        if (satImg && satImg.complete && satImg.naturalWidth > 0) {
+          const sx = ((MAP_BOUNDS.minLng + 180) / 360) * satImg.naturalWidth;
+          const sw = ((MAP_BOUNDS.maxLng - MAP_BOUNDS.minLng) / 360) * satImg.naturalWidth;
+          const sy = ((90 - MAP_BOUNDS.maxLat) / 180) * satImg.naturalHeight;
+          const sh = ((MAP_BOUNDS.maxLat - MAP_BOUNDS.minLat) / 180) * satImg.naturalHeight;
+          octx.imageSmoothingEnabled = true;
+          octx.imageSmoothingQuality = 'high';
+          octx.drawImage(satImg, sx, sy, sw, sh, 0, 0, BASE_W, BASE_H);
 
-        octx.strokeStyle = 'rgba(186, 230, 253, 0.08)';
-        octx.lineWidth = 0.7;
-        for (let gx = 0; gx < BASE_W; gx += 68) {
+          // Moody slate-ocean grade matching CoN:WW3 satellite palette
+          octx.fillStyle = 'rgba(12, 26, 44, 0.24)';
+          octx.fillRect(0, 0, BASE_W, BASE_H);
+        } else {
+          octx.fillStyle = '#183049';
+          octx.fillRect(0, 0, BASE_W, BASE_H);
+        }
+
+        // Subtle tactical latitude/longitude graticule
+        octx.strokeStyle = 'rgba(186, 230, 253, 0.05)';
+        octx.lineWidth = 0.65;
+        for (let gx = 0; gx < BASE_W; gx += 74) {
           octx.beginPath();
           octx.moveTo(gx, 0);
           octx.lineTo(gx, BASE_H);
           octx.stroke();
         }
-        for (let gy = 0; gy < BASE_H; gy += 68) {
+        for (let gy = 0; gy < BASE_H; gy += 74) {
           octx.beginPath();
           octx.moveTo(0, gy);
           octx.lineTo(BASE_W, gy);
           octx.stroke();
         }
 
-        // Subtle wave texture hatching across sea
-        octx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
-        octx.lineWidth = 0.9;
-        for (let wy = 14; wy < BASE_H; wy += 18) {
-          for (let wx = (wy % 36 === 14 ? 10 : 28); wx < BASE_W; wx += 48) {
-            octx.beginPath();
-            octx.moveTo(wx, wy);
-            octx.lineTo(wx + 12, wy - 2);
-            octx.stroke();
-          }
-        }
-
-        // Surrounding context nations in subdued olive-charcoal
-        octx.fillStyle = '#2c3931';
-        octx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-        octx.lineWidth = 0.9;
+        // Surrounding context nations dimmed cleanly into dark slate fog
+        octx.fillStyle = 'rgba(16, 24, 34, 0.56)';
+        octx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+        octx.lineWidth = 0.85;
         for (const ctxCountry of CONTEXT_ONLY_OUTLINES) {
           octx.beginPath();
           for (const ring of ctxCountry.rings) {
@@ -991,9 +1415,19 @@ export function TheaterCanvas({
           octx.stroke();
         }
 
-        octx.fillStyle = 'rgba(203, 213, 225, 0.65)';
+        // Soft cinematic edge vignette
+        const vig = octx.createRadialGradient(
+          BASE_W / 2, BASE_H / 2, BASE_W * 0.28,
+          BASE_W / 2, BASE_H / 2, BASE_W * 0.72
+        );
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, 'rgba(6, 12, 22, 0.42)');
+        octx.fillStyle = vig;
+        octx.fillRect(0, 0, BASE_W, BASE_H);
+
+        octx.fillStyle = 'rgba(203, 213, 225, 0.62)';
         octx.font = '500 9.5px "Inter", sans-serif';
-        octx.fillText('Map geometry: Natural Earth 10m (India POV)', 14, BASE_H - 12);
+        octx.fillText('Satellite relief & Natural Earth 10m (India POV)', 14, BASE_H - 12);
         return off;
       }
 
@@ -1033,14 +1467,14 @@ export function TheaterCanvas({
       octx.scale(scaleFactor, scaleFactor);
       const geoPaths = getGeoPathCache();
 
-      // Natural Earth Landforms (Forests, Deserts, Mountains, Plateaus)
+      // Natural Earth Landforms (subtle glaze in Satellite Tactical mode so real photo relief shines through!)
       if (geoPaths.landforms.length > 0) {
         for (const lf of geoPaths.landforms) {
           if (tactical) {
-            if (lf.kind === 'forest') octx.fillStyle = 'rgba(30, 82, 39, 0.56)';
-            else if (lf.kind === 'desert') octx.fillStyle = 'rgba(136, 114, 70, 0.54)';
-            else if (lf.kind === 'mountain') octx.fillStyle = 'rgba(84, 76, 63, 0.6)';
-            else octx.fillStyle = 'rgba(92, 96, 66, 0.45)';
+            if (lf.kind === 'forest') octx.fillStyle = 'rgba(46, 82, 42, 0.14)';
+            else if (lf.kind === 'desert') octx.fillStyle = 'rgba(186, 158, 108, 0.14)';
+            else if (lf.kind === 'mountain') octx.fillStyle = 'rgba(72, 66, 60, 0.18)';
+            else octx.fillStyle = 'rgba(120, 118, 92, 0.10)';
           } else {
             if (lf.kind === 'forest') octx.fillStyle = 'rgba(187, 226, 179, 0.56)';
             else if (lf.kind === 'desert') octx.fillStyle = 'rgba(246, 232, 198, 0.5)';
@@ -1250,7 +1684,7 @@ export function TheaterCanvas({
 
       const geoPaths = getGeoPathCache();
 
-      // 2. Province Polygons — pale neutral land (Road) vs tactical olive/relief blend (Tactical)
+      // 2. Province Polygons — translucent sunlit relief (Player/Visible) vs deep dark slate fog-of-war (CoN:WW3 look!)
       for (const def of PROVINCE_DEFS) {
         if (def.isSea) continue;
         const path = geoPaths.provinces.get(def.id);
@@ -1262,43 +1696,52 @@ export function TheaterCanvas({
         const isSelected = st.selectedProvinceId === def.id;
         const isHovered = hoverProvinceRef.current === def.id;
         const isFogged = visibleIds !== null && !visibleIds.has(def.id);
+        const isPlayerOwned = pState.owner === st.playerFaction;
 
-        let baseBlend: string;
         if (tactical) {
-          const isPlayerOwned = pState.owner === st.playerFaction;
-          baseBlend =
-            pState.owner === NEUTRAL_FACTION_ID
-              ? '#4b5643'
+          if (isFogged) {
+            // Dramatic dark cool navy-charcoal fog-of-war over satellite ridges
+            ctx.fillStyle = 'rgba(12, 22, 34, 0.62)';
+            ctx.fill(path);
+          } else if (isPlayerOwned) {
+            // Warm sunlit highlights let real satellite relief shine vibrantly!
+            ctx.fillStyle = isSelected
+              ? 'rgba(255, 248, 220, 0.24)'
+              : isHovered
+                ? 'rgba(255, 248, 220, 0.18)'
+                : 'rgba(248, 236, 200, 0.11)';
+            ctx.fill(path);
+          } else if (pState.owner !== NEUTRAL_FACTION_ID) {
+            ctx.fillStyle = fDef.color;
+            ctx.globalAlpha = isSelected ? 0.26 : isHovered ? 0.2 : 0.12;
+            ctx.fill(path);
+            ctx.globalAlpha = 1;
+          }
+
+          ctx.lineWidth = isSelected ? 2.2 : isHovered ? 1.4 : isPlayerOwned ? 0.95 : 0.65;
+          ctx.strokeStyle = isSelected
+            ? '#38bdf8'
+            : isHovered
+              ? 'rgba(248, 250, 252, 0.9)'
               : isPlayerOwned
-                ? blendHex('#8a764c', fDef.color, isSelected ? 0.42 : isHovered ? 0.34 : 0.24)
-                : blendHex('#3a483c', fDef.color, isSelected ? 0.46 : isHovered ? 0.36 : 0.25);
+                ? 'rgba(255, 255, 255, 0.45)'
+                : 'rgba(203, 213, 225, 0.22)';
+          ctx.stroke(path);
         } else {
-          baseBlend =
+          const baseBlend =
             pState.owner === NEUTRAL_FACTION_ID
               ? '#edeef0'
               : blendHex('#f4f5f6', fDef.color, isSelected ? 0.34 : isHovered ? 0.27 : 0.2);
-        }
-
-        ctx.fillStyle = baseBlend;
-        ctx.fill(path);
-        if (isFogged) {
-          ctx.fillStyle = tactical ? 'rgba(11, 20, 32, 0.48)' : 'rgba(203, 213, 225, 0.45)';
+          ctx.fillStyle = baseBlend;
           ctx.fill(path);
+          if (isFogged) {
+            ctx.fillStyle = 'rgba(203, 213, 225, 0.45)';
+            ctx.fill(path);
+          }
+          ctx.lineWidth = isSelected ? 2.1 : isHovered ? 1.35 : 0.7;
+          ctx.strokeStyle = isSelected ? '#1a73e8' : isHovered ? '#475569' : '#9aa0a6';
+          ctx.stroke(path);
         }
-
-        ctx.lineWidth = isSelected ? 2.1 : isHovered ? 1.35 : 0.7;
-        ctx.strokeStyle = isSelected
-          ? tactical
-            ? '#38bdf8'
-            : '#1a73e8'
-          : isHovered
-            ? tactical
-              ? 'rgba(241, 245, 249, 0.85)'
-              : '#475569'
-            : tactical
-              ? 'rgba(255, 255, 255, 0.28)'
-              : '#9aa0a6';
-        ctx.stroke(path);
       }
 
       // 3-5. Pre-rendered Natural Earth Landforms, Lakes, Rivers, Borders & Roads
@@ -1308,6 +1751,23 @@ export function TheaterCanvas({
       } else {
         if (!detailBaseCanvas) detailBaseCanvas = buildDetailLayer(false, tactical);
         ctx.drawImage(detailBaseCanvas, 0, 0, BASE_W, BASE_H);
+      }
+
+      // Glowing crisp white homeland border around the player's nation (exact CoN:WW3 pop!)
+      if (tactical) {
+        const playerOutline = geoPaths.countries.find((c) => c.id === st.playerFaction);
+        if (playerOutline) {
+          ctx.save();
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+          ctx.lineWidth = 4.6;
+          ctx.stroke(playerOutline.path);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.9;
+          ctx.stroke(playerOutline.path);
+          ctx.restore();
+        }
       }
 
       // 6. Selected Unit Air Range/Patrol Rings, Ranged Targets & Multi-Hop Waypoint Preview
@@ -1657,33 +2117,9 @@ export function TheaterCanvas({
           continue;
         }
 
-        // Tactical urban hex / radial city cluster
-        if (tactical && (def.isCapital || def.vpValue >= 7 || zoom >= 1.15)) {
-          ctx.save();
-          ctx.translate(pt.x, pt.y);
-          const hexR = def.isCapital ? 15 : 10.5;
-          ctx.strokeStyle = 'rgba(217, 249, 157, 0.38)';
-          ctx.fillStyle = 'rgba(163, 230, 53, 0.14)';
-          ctx.lineWidth = 0.85;
-          ctx.beginPath();
-          for (let i = 0; i < 6; i++) {
-            const ang = (Math.PI / 3) * i;
-            const hx = Math.cos(ang) * hexR;
-            const hy = Math.sin(ang) * hexR;
-            if (i === 0) ctx.moveTo(hx, hy);
-            else ctx.lineTo(hx, hy);
-          }
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          ctx.beginPath();
-          for (let i = 0; i < 6; i++) {
-            const ang = (Math.PI / 3) * i;
-            ctx.moveTo(0, 0);
-            ctx.lineTo(Math.cos(ang) * hexR, Math.sin(ang) * hexR);
-          }
-          ctx.stroke();
-          ctx.restore();
+        // Aerial city street-grid cluster (matches CoN:WW3 satellite cities!)
+        if (tactical && (def.isCapital || def.vpValue >= 7 || zoom >= 1.12 || isSelected)) {
+          drawAerialCityGrid(ctx, pt.x, pt.y, Boolean(def.isCapital), def.lat * 10 + def.lng);
         }
 
         if (pState.underAttackTimer > 0) {
@@ -1815,22 +2251,35 @@ export function TheaterCanvas({
             ctx.font = '700 7.5px "Inter", sans-serif';
             const labelY = pt.y + (def.isCapital ? 28 : 24);
             if (tactical) {
-              // Compact diamond / angled tactical badges
-              const step = 13;
+              // Sharp beveled 45° steel-framed diamond badges (CoN:WW3 style!)
+              const step = 15;
               let curX = pt.x - ((badges.length - 1) * step) / 2;
               badges.forEach((b) => {
                 ctx.save();
-                ctx.translate(curX, labelY - 2);
+                ctx.translate(curX, labelY - 1);
+                ctx.fillStyle = 'rgba(6, 12, 22, 0.52)';
+                ctx.beginPath();
+                ctx.moveTo(0, -7.2);
+                ctx.lineTo(8.2, 1.0);
+                ctx.lineTo(0, 9.2);
+                ctx.lineTo(-8.2, 1.0);
+                ctx.closePath();
+                ctx.fill();
+
                 ctx.rotate(Math.PI / 4);
                 ctx.fillStyle = b.bg;
-                ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 0.85;
-                ctx.fillRect(-5.5, -5.5, 11, 11);
-                ctx.strokeRect(-5.5, -5.5, 11, 11);
+                ctx.strokeStyle = 'rgba(241, 245, 249, 0.92)';
+                ctx.lineWidth = 1.05;
+                ctx.fillRect(-6.0, -6.0, 12.0, 12.0);
+                ctx.strokeRect(-6.0, -6.0, 12.0, 12.0);
                 ctx.restore();
+
                 ctx.fillStyle = b.fg;
+                ctx.font = '800 7.2px "Inter", sans-serif';
                 ctx.textAlign = 'center';
-                ctx.fillText(b.txt.slice(0, 3), curX, labelY + 0.5);
+                ctx.textBaseline = 'middle';
+                ctx.fillText(b.txt.slice(0, 3), curX, labelY - 0.5);
+                ctx.textBaseline = 'alphabetic';
                 curX += step;
               });
             } else {
@@ -1985,16 +2434,32 @@ export function TheaterCanvas({
           const provProj = project(provDef.lat, provDef.lng);
           const ox = provProj.x - repProj.x + startX + idx * spacing;
           const oy = provProj.y - repProj.y - 16;
-          drawPinMarker(
-            ctx,
-            rep,
-            Boolean(selectedInGroup),
-            t,
-            ox,
-            oy,
-            totalSize,
-            totalMax > 0 ? Math.max(0, Math.min(1, totalHp / totalMax)) : 1
-          );
+          const hpPct = totalMax > 0 ? Math.max(0, Math.min(1, totalHp / totalMax)) : 1;
+          if (tactical) {
+            drawTacticalUnitMiniature(
+              ctx,
+              rep,
+              Boolean(selectedInGroup),
+              rep.owner === st.playerFaction,
+              isHostile(st, st.playerFaction, rep.owner),
+              t,
+              ox,
+              oy,
+              totalSize,
+              hpPct
+            );
+          } else {
+            drawPinMarker(
+              ctx,
+              rep,
+              Boolean(selectedInGroup),
+              t,
+              ox,
+              oy,
+              totalSize,
+              hpPct
+            );
+          }
         });
       });
 
@@ -2005,7 +2470,21 @@ export function TheaterCanvas({
       for (const unit of sortedMoving) {
         const isSel =
           unit.id === st.selectedUnitId || selectedIdsRef.current.includes(unit.id);
-        drawPinMarker(ctx, unit, isSel, t, 0, 0, unit.size ?? 1);
+        if (tactical) {
+          drawTacticalUnitMiniature(
+            ctx,
+            unit,
+            isSel,
+            unit.owner === st.playerFaction,
+            isHostile(st, st.playerFaction, unit.owner),
+            t,
+            0,
+            0,
+            unit.size ?? 1
+          );
+        } else {
+          drawPinMarker(ctx, unit, isSel, t, 0, 0, unit.size ?? 1);
+        }
       }
 
       // Restore to crisp screen CSS pixel coordinates before drawing tooltip (prevents right-edge clipping!)

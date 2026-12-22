@@ -1,14 +1,14 @@
 import { MapArtStyle } from './types';
 
-const ART_STYLE_KEY = 'iron_meridian_art_style_v1';
+const ART_STYLE_KEY = 'iron_meridian_art_style_v2';
 
 export function loadMapArtStyle(): MapArtStyle {
   try {
-    if (typeof localStorage === 'undefined') return 'road';
+    if (typeof localStorage === 'undefined') return 'tactical';
     const raw = localStorage.getItem(ART_STYLE_KEY);
-    return raw === 'tactical' ? 'tactical' : 'road';
+    return raw === 'road' ? 'road' : 'tactical';
   } catch {
-    return 'road';
+    return 'tactical';
   }
 }
 
